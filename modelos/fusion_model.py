@@ -32,25 +32,48 @@ def _ssb_resource_mask(device: torch.device, dtype: torch.dtype) -> Tensor:
     return mask
 
 
-def _complex_channels(values: Tensor, spatial_dims: tuple[int, ...]) -> Tensor:
-    """Convierte [..., 2] real/imag en log-magnitud y fase unitaria estable."""
+def _complex_channels(
+    values: Tensor,
+    spatial_dims: tuple[int, ...],
+    *,
+    detrend_phase: bool = False,
+    per_symbol_phase: bool = False,
+) -> Tensor:
+    """Convierte CSI complejo en canales invariantes a ganancia y fase espuria."""
     real = values[..., 0]
     imag = values[..., 1]
     magnitude = torch.sqrt(real.square() + imag.square()).clamp_min(1e-7)
 
-    # Elimina una rotación de fase común por captura. No elimina aún la
-    # pendiente de fase por timing; esa corrección debe hacerse en el extractor.
-    reference_real = real.sum(dim=spatial_dims, keepdim=True)
-    reference_imag = imag.sum(dim=spatial_dims, keepdim=True)
-    reference_magnitude = torch.sqrt(
-        reference_real.square() + reference_imag.square()
-    ).clamp_min(1e-7)
-    reference_real = reference_real / reference_magnitude
-    reference_imag = reference_imag / reference_magnitude
-    rotated_real = real * reference_real + imag * reference_imag
-    rotated_imag = imag * reference_real - real * reference_imag
-    unit_real = rotated_real / magnitude
-    unit_imag = rotated_imag / magnitude
+    unit = torch.complex(real, imag) / magnitude
+    if detrend_phase:
+        # El error de timing introduce una pendiente de fase aproximadamente
+        # lineal con la subportadora. Se estima mediante el cociente complejo
+        # entre subportadoras contiguas y se elimina antes de aprender.
+        adjacent = unit[:, 1:] * unit[:, :-1].conj()
+        reduce_dims = tuple(range(1, adjacent.ndim))
+        slope = adjacent.mean(dim=reduce_dims)
+        slope_angle = torch.atan2(slope.imag, slope.real)
+        frequency_index = torch.arange(
+            unit.shape[1], device=unit.device, dtype=real.dtype
+        )
+        phase_shape = (
+            unit.shape[0],
+            unit.shape[1],
+        ) + (1,) * (unit.ndim - 2)
+        correction = torch.exp(
+            -1j * slope_angle[:, None] * frequency_index[None]
+        ).reshape(phase_shape)
+        unit = unit * correction
+
+    # WiFi elimina una fase común por trama. Para H_SSB, la variante robusta
+    # elimina además el offset común de cada símbolo OFDM, que depende del CFO
+    # residual y del instante de arranque, no de la geometría espacial.
+    reference_dims = (1,) if per_symbol_phase else spatial_dims
+    reference = unit.sum(dim=reference_dims, keepdim=True)
+    reference = reference / reference.abs().clamp_min(1e-7)
+    unit = unit * reference.conj()
+    unit_real = unit.real
+    unit_imag = unit.imag
 
     log_magnitude = torch.log1p(magnitude)
     mean = log_magnitude.mean(dim=spatial_dims, keepdim=True)
@@ -75,8 +98,14 @@ class ResidualConv1d(nn.Module):
 
 
 class WifiEncoder(nn.Module):
-    def __init__(self, width: int = 96, dropout: float = 0.18) -> None:
+    def __init__(
+        self,
+        width: int = 96,
+        dropout: float = 0.18,
+        phase_detrend: bool = False,
+    ) -> None:
         super().__init__()
+        self.phase_detrend = phase_detrend
         self.stem = nn.Sequential(
             nn.Conv1d(3, width, kernel_size=7, padding=3),
             nn.GroupNorm(8, width),
@@ -101,7 +130,13 @@ class WifiEncoder(nn.Module):
     def forward(self, wifi: Tensor) -> Tensor:
         if wifi.ndim != 3 or wifi.shape[1:] != (52, 2):
             raise ValueError(f"WiFi debe tener forma [B,52,2], recibida {wifi.shape}")
-        x = self.stem(_complex_channels(wifi, spatial_dims=(1,)))
+        x = self.stem(
+            _complex_channels(
+                wifi,
+                spatial_dims=(1,),
+                detrend_phase=self.phase_detrend,
+            )
+        )
         x = x.transpose(1, 2)
         cls = self.cls.expand(x.shape[0], -1, -1)
         x = torch.cat((cls, x), dim=1) + self.position
@@ -124,8 +159,14 @@ class ResidualConv2d(nn.Module):
 
 
 class FiveGEncoder(nn.Module):
-    def __init__(self, width: int = 96, dropout: float = 0.18) -> None:
+    def __init__(
+        self,
+        width: int = 96,
+        dropout: float = 0.18,
+        phase_detrend: bool = False,
+    ) -> None:
         super().__init__()
+        self.phase_detrend = phase_detrend
         self.stem = nn.Sequential(
             nn.Conv2d(4, 48, kernel_size=(7, 3), padding=(3, 1)),
             nn.GroupNorm(8, 48),
@@ -153,7 +194,12 @@ class FiveGEncoder(nn.Module):
     def forward(self, fiveg: Tensor) -> Tensor:
         if fiveg.ndim != 4 or fiveg.shape[1:] != (240, 4, 2):
             raise ValueError(f"5G debe tener forma [B,240,4,2], recibida {fiveg.shape}")
-        channels = _complex_channels(fiveg, spatial_dims=(1, 2))
+        channels = _complex_channels(
+            fiveg,
+            spatial_dims=(1, 2),
+            detrend_phase=self.phase_detrend,
+            per_symbol_phase=self.phase_detrend,
+        )
         mask = _ssb_resource_mask(fiveg.device, fiveg.dtype)
         mask = mask[None, None].expand(fiveg.shape[0], -1, -1, -1)
         x = torch.cat((channels, mask), dim=1)
@@ -182,6 +228,8 @@ class FusionConfig:
     modality_dropout: float = 0.10
     quality_features: int = 8
     num_domains: int = 0
+    use_quality_metadata: bool = True
+    phase_detrend: bool = False
 
 
 class WifiFiveGFusionModel(nn.Module):
@@ -191,23 +239,37 @@ class WifiFiveGFusionModel(nn.Module):
         super().__init__()
         self.config = config
         width = config.width
-        self.wifi_encoder = WifiEncoder(width, config.dropout)
-        self.fiveg_encoder = FiveGEncoder(width, config.dropout)
+        self.wifi_encoder = WifiEncoder(
+            width, config.dropout, config.phase_detrend
+        )
+        self.fiveg_encoder = FiveGEncoder(
+            width, config.dropout, config.phase_detrend
+        )
 
-        self.quality_encoder = nn.Sequential(
-            nn.LayerNorm(config.quality_features + 3),
-            nn.Linear(config.quality_features + 3, width),
-            nn.GELU(),
-            nn.Dropout(config.dropout),
-        )
-        self.reliability = nn.Sequential(
-            nn.Linear(config.quality_features + 3, 32),
-            nn.GELU(),
-            nn.Linear(32, 2),
-            nn.Sigmoid(),
-        )
+        if config.use_quality_metadata:
+            self.quality_encoder: nn.Module | None = nn.Sequential(
+                nn.LayerNorm(config.quality_features + 3),
+                nn.Linear(config.quality_features + 3, width),
+                nn.GELU(),
+                nn.Dropout(config.dropout),
+            )
+            self.reliability: nn.Module | None = nn.Sequential(
+                nn.Linear(config.quality_features + 3, 32),
+                nn.GELU(),
+                nn.Linear(32, 2),
+                nn.Sigmoid(),
+            )
+            fusion_tokens = 4
+        else:
+            # En modo espacial estricto no se crean módulos que puedan aprender
+            # CFO, potencia, SNR, timing, delta temporal o disponibilidad.
+            self.quality_encoder = None
+            self.reliability = None
+            fusion_tokens = 3
         self.fusion_cls = nn.Parameter(torch.zeros(1, 1, width))
-        self.modality_embedding = nn.Parameter(torch.randn(1, 4, width) * 0.02)
+        self.modality_embedding = nn.Parameter(
+            torch.randn(1, fusion_tokens, width) * 0.02
+        )
         fusion_layer = nn.TransformerEncoderLayer(
             d_model=width,
             nhead=4,
@@ -267,26 +329,32 @@ class WifiFiveGFusionModel(nn.Module):
         if available is None:
             available = torch.ones((batch, 2), device=wifi.device, dtype=wifi.dtype)
         available = self._apply_modality_dropout(available)
-        delta = torch.sign(delta_t_ms) * torch.log1p(delta_t_ms.abs())
-        fusion_metadata = torch.cat((quality, delta[:, None], available), dim=1)
-
         wifi_embedding = self.wifi_encoder(wifi)
         fiveg_embedding = self.fiveg_encoder(fiveg)
-        gates = self.reliability(fusion_metadata) * available
+        if self.config.use_quality_metadata:
+            delta = torch.sign(delta_t_ms) * torch.log1p(delta_t_ms.abs())
+            fusion_metadata = torch.cat(
+                (quality, delta[:, None], available), dim=1
+            )
+            assert self.reliability is not None
+            gates = self.reliability(fusion_metadata) * available
+        else:
+            gates = available
         wifi_embedding = wifi_embedding * gates[:, 0:1]
         fiveg_embedding = fiveg_embedding * gates[:, 1:2]
-        metadata_embedding = self.quality_encoder(fusion_metadata)
 
         cls = self.fusion_cls.expand(batch, -1, -1)
-        tokens = torch.cat(
-            (
-                cls,
-                wifi_embedding[:, None],
-                fiveg_embedding[:, None],
-                metadata_embedding[:, None],
-            ),
-            dim=1,
-        )
+        token_parts = [
+            cls,
+            wifi_embedding[:, None],
+            fiveg_embedding[:, None],
+        ]
+        if self.config.use_quality_metadata:
+            assert self.quality_encoder is not None
+            token_parts.append(
+                self.quality_encoder(fusion_metadata)[:, None]
+            )
+        tokens = torch.cat(token_parts, dim=1)
         fused = self.fusion_norm(
             self.fusion(tokens + self.modality_embedding)[:, 0]
         )

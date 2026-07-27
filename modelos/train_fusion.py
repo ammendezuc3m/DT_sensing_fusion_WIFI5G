@@ -15,7 +15,6 @@ from typing import Any
 import numpy as np
 import torch
 from sklearn.metrics import accuracy_score, confusion_matrix, f1_score
-from sklearn.model_selection import GroupShuffleSplit
 from torch import Tensor
 from torch.optim import AdamW
 from torch.utils.data import DataLoader, Dataset
@@ -51,12 +50,45 @@ class FusionDataset(Dataset[dict[str, Tensor]]):
 
     @staticmethod
     def _augment_complex(values: Tensor, max_mask: int) -> Tensor:
-        # Invariancias de hardware: fase común, ganancia pequeña y ruido.
+        # Invariancias de hardware: fase común, pendiente de timing, ganancia,
+        # respuesta suave del frontend, ruido y pérdidas locales.
         angle = (torch.rand(()) * 2.0 - 1.0) * math.pi
-        rotation = torch.stack((torch.cos(angle), -torch.sin(angle),
-                                torch.sin(angle), torch.cos(angle))).reshape(2, 2)
-        values = values @ rotation.T
+        frequency = torch.linspace(
+            -1.0, 1.0, values.shape[0], dtype=values.dtype
+        )
+        slope = torch.randn(()) * 1.25
+        phase = angle + slope * frequency
+        phase_shape = (values.shape[0],) + (1,) * (values.ndim - 2)
+        phase = phase.reshape(phase_shape)
+        real = values[..., 0]
+        imag = values[..., 1]
+        cosine = torch.cos(phase)
+        sine = torch.sin(phase)
+        values = torch.stack(
+            (
+                real * cosine - imag * sine,
+                real * sine + imag * cosine,
+            ),
+            dim=-1,
+        )
+        if values.ndim == 3:
+            # Cada símbolo 5G puede arrancar con un offset de fase residual.
+            symbol_phase = torch.randn(values.shape[1]) * 0.35
+            symbol_cosine = torch.cos(symbol_phase)[None]
+            symbol_sine = torch.sin(symbol_phase)[None]
+            real = values[..., 0]
+            imag = values[..., 1]
+            values = torch.stack(
+                (
+                    real * symbol_cosine - imag * symbol_sine,
+                    real * symbol_sine + imag * symbol_cosine,
+                ),
+                dim=-1,
+            )
         values = values * torch.exp(torch.randn(()) * 0.04)
+        ripple = 1.0 + torch.randn(()) * 0.05 * frequency
+        ripple_shape = (values.shape[0],) + (1,) * (values.ndim - 1)
+        values = values * ripple.reshape(ripple_shape)
         rms = values.square().mean().sqrt().clamp_min(1e-7)
         values = values + torch.randn_like(values) * rms * 0.012
         if torch.rand(()) < 0.25:
@@ -135,37 +167,59 @@ def split_by_group(
     test_fraction: float,
     seed: int,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Split estratificado por sesiones completas, nunca por paquetes."""
     if not np.isclose(train_fraction + validation_fraction + test_fraction, 1.0):
         raise ValueError("Las fracciones train/validation/test deben sumar 1")
-    indices = np.arange(len(labels))
-    all_classes = set(np.unique(labels).tolist())
-    relative_validation = validation_fraction / (train_fraction + validation_fraction)
+    rng = np.random.default_rng(seed)
+    group_to_label: dict[str, int] = {}
+    for group in np.unique(groups):
+        group_labels = np.unique(labels[groups == group])
+        if len(group_labels) != 1:
+            raise ValueError(
+                f"La sesión {group!r} mezcla clases {group_labels.tolist()}"
+            )
+        group_to_label[str(group)] = int(group_labels[0])
 
-    # Reintenta semillas manteniendo grupos completos hasta conseguir que todas
-    # las clases estén representadas en los tres splits.
-    for offset in range(1000):
-        first = GroupShuffleSplit(
-            n_splits=1, test_size=test_fraction, random_state=seed + offset
+    split_groups: dict[str, set[str]] = {
+        "train": set(),
+        "validation": set(),
+        "test": set(),
+    }
+    for label in np.unique(labels):
+        class_groups = np.asarray(
+            [
+                group
+                for group, group_label in group_to_label.items()
+                if group_label == int(label)
+            ]
         )
-        train_val, test = next(first.split(indices, labels, groups))
-        second = GroupShuffleSplit(
-            n_splits=1,
-            test_size=relative_validation,
-            random_state=seed + 10000 + offset,
+        if len(class_groups) < 3:
+            raise ValueError(
+                f"Clase {label}: hacen falta al menos 3 sesiones "
+                f"independientes y solo hay {len(class_groups)}"
+            )
+        rng.shuffle(class_groups)
+        test_count = max(1, int(round(len(class_groups) * test_fraction)))
+        validation_count = max(
+            1, int(round(len(class_groups) * validation_fraction))
         )
-        inner_train, inner_validation = next(
-            second.split(train_val, labels[train_val], groups[train_val])
+        if test_count + validation_count >= len(class_groups):
+            test_count = 1
+            validation_count = 1
+        split_groups["test"].update(class_groups[:test_count].tolist())
+        split_groups["validation"].update(
+            class_groups[
+                test_count : test_count + validation_count
+            ].tolist()
         )
-        train = train_val[inner_train]
-        validation = train_val[inner_validation]
-        if all(
-            set(np.unique(labels[subset]).tolist()) == all_classes
-            for subset in (train, validation, test)
-        ):
-            return train, validation, test
-    raise ValueError(
-        "No se pudo crear un split por sesión con todas las clases. "
-        "Capture al menos tres grupos independientes por clase o defina más sesiones."
+        split_groups["train"].update(
+            class_groups[test_count + validation_count :].tolist()
+        )
+
+    indices = np.arange(len(labels))
+    return tuple(
+        indices[np.isin(groups.astype(str), sorted(split_groups[name]))]
+        for name in ("train", "validation", "test")
     )
 
 
@@ -359,6 +413,13 @@ def main() -> None:
 
     split_config = config["split"]
     split_mode = split_config.get("mode", "group")
+    if (
+        not bool(config["model"].get("use_quality_metadata", True))
+        and split_mode != "group"
+    ):
+        raise ValueError(
+            "El modelo espacial CSI-only exige split por sesiones completas"
+        )
     if split_mode == "group":
         train, validation, test = split_by_group(
             arrays["labels"],
@@ -431,6 +492,8 @@ def main() -> None:
         modality_dropout=float(config["model"]["modality_dropout"]),
         quality_features=arrays["quality"].shape[1],
         num_domains=len(session_to_domain),
+        use_quality_metadata=use_quality_metadata,
+        phase_detrend=bool(config["model"].get("phase_detrend", False)),
     )
     model = WifiFiveGFusionModel(model_config).to(device)
 
