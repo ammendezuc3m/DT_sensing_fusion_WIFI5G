@@ -37,6 +37,7 @@ from profile_online_datassb_pipeline import (  # noqa: E402
 from .cfo_warmup import estimate_cfo_warmup
 from .nr_ssb_channel import estimate_ssb_channel
 from .online_5g_hssb_jsonl import arguments, load_anchor
+from .pipeline_warmup import run_pipeline_warmup
 
 
 def analyze(
@@ -167,6 +168,24 @@ def main() -> int:
             flush=True,
         )
         return 130
+
+    run_pipeline_warmup(
+        iterations=args.warmup_iters,
+        capture=lambda: capture_one_block_with_metadata(
+            rx_streamer=streamer,
+            total_samples=samples_per_block,
+            max_samps=max_samples,
+            sample_rate_hz=actual_rate,
+        ),
+        analyze=lambda captured_block: analyze(
+            captured_block.waveform,
+            args,
+            cfo_hz,
+            actual_rate,
+            ncellid,
+            ibar_ssb,
+        ),
+    )
 
     print(
         "READY | joint_5g_hssb_parallel "
