@@ -1032,6 +1032,11 @@ int main(int argc, char** argv) {
                                     {"packet_start_to_csi_us", (
                                         csi_finished_ns - packet_start_host_ns
                                     ) / 1000U},
+                                    {"event_monotonic_ns",
+                                        packet_start_host_ns},
+                                    {"event_monotonic_semantics",
+                                        "operational_host_estimate_only_"
+                                        "not_acquisition_time"},
                                     {"packet_end_to_json_us", (
                                         json_finished_ns - packet_end_host_ns
                                     ) / 1000U},
