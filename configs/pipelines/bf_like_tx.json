@@ -1,0 +1,42 @@
+{
+  "pipeline": {
+    "mode": "online_tx",
+    "waveform": "bf_like",
+    "profile": "alb_bf_like_siso_20mhz_v1"
+  },
+  "radio": {
+    "device_args": "serial=CHANGE_ME_USRP_SERIAL",
+    "channel": 0,
+    "antenna": "TX/RX",
+    "center_frequency_hz": 2462000000,
+    "sample_rate_hz": 20000000,
+    "bandwidth_hz": 20000000,
+    "gain_db": 76
+  },
+  "scheduler": {
+    "period_ms": 100.0,
+    "num_packets": 590,
+    "queue_capacity": 32
+  },
+  "waveform_config": {
+    "protocol_version": 1,
+    "profile_id": 1,
+    "frame_type": 1,
+    "experiment_id": 1,
+    "session_id": 1,
+    "transmitter_id": 1,
+    "receiver_group_id": 0,
+    "burst_size": 1,
+    "beam_id": 0,
+    "codebook_id": 0,
+    "antenna_mask": 1,
+    "num_tx_antennas": 1,
+    "num_rx_antennas_expected": 1,
+    "num_spatial_streams": 1,
+    "num_bf_ltf": 8,
+    "training_sequence_id": 1,
+    "training_seed": 1,
+    "guard_samples": 160,
+    "digital_amplitude": 0.68
+  }
+}

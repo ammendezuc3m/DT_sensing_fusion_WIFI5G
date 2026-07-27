@@ -1,0 +1,19 @@
+{
+  "schema": "joint_wifi_5g_testbed_v1",
+  "testbed_id": "testbed1",
+  "position_labels": {
+    "format": "R<row>C<column>",
+    "rows": [2, 3, 4, 5, 6, 7, 8],
+    "columns": [2, 3, 4, 5, 6, 7],
+    "blocked": ["R3C3", "R3C4", "R4C3", "R4C4"]
+  },
+  "timing": {
+    "pairing_field": "event_unix_ns",
+    "clock_anchor_per_rx_host": true,
+    "requires_ntp_synchronized_hosts": true
+  },
+  "topology_semantics": {
+    "hardware_inventory": "local_unversioned_inventory",
+    "acquisition_clocks": "independent"
+  }
+}

@@ -42,8 +42,14 @@ notasImplementacionMIAS
 
 # OS/editor
 .DS_Store
+._*
 .vscode/
 .idea/
+
+# Ad-hoc laboratory backups and local analyses
+*.pre-*
+/wifi*_analysis.csv
+results/bf_like/
 
 # Online generated files
 results/online/

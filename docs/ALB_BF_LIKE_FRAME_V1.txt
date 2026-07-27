@@ -1,0 +1,194 @@
+ALB BF-LIKE SOUNDING v1 -- ESPECIFICACION IMPLEMENTADA
+=======================================================
+
+Estado
+------
+
+Waveform propietaria WiFi-like para sensing SISO. No es una implementación
+interoperable de explicit beamforming IEEE 802.11. No implementa NDPA, NDP,
+polling, feedback, compressed beamforming report, rotaciones de Givens ni
+selección negociada de beam.
+
+Perfil
+------
+
+profile_name                 alb_bf_like_siso_20mhz_v1
+protocol_version             1
+waveform_type_id             4 (BF_TRAINING)
+sample_rate_hz               20000000
+bandwidth_hz                 20000000
+FFT                          64
+CP                           16 muestras
+subportadoras activas        -26..-1, +1..+26
+num_tx_antennas              1
+num_spatial_streams          1
+num_bf_ltf                   8
+periodo inicial              100000 us
+scrambler BF-SIG/BF-DATA     0x5D
+control                      BPSK, convolucional 1/2
+feature                      bf_ltf_csi complex64 [8,52], orden C
+
+Estructura temporal exacta
+---------------------------
+
+Guard pre       160 muestras
+L-STF           160 muestras
+L-LTF           160 muestras
+L-SIG            80 muestras
+BF-SIG          7 x 80 muestras
+BF-STF          1 x 80 muestras
+BF-LTF          8 x 80 muestras
+BF-DATA        37 x 80 muestras
+Guard post      160 muestras
+
+Total: 4960 muestras = 248 us a 20 Msps.
+
+L-SIG usa LENGTH=154. Este valor no representa BF-DATA: es una longitud
+virtual elegida para que un decoder legacy calcule exactamente los 53 símbolos
+OFDM que siguen a L-SIG. BF-SIG y BF-DATA son dos bloques codificados
+independientes; ambos reinician SERVICE, scrambler, TAIL y polaridad de pilotos.
+
+BF-SIG
+------
+
+16 bytes little-endian antes de codificar:
+
+offset  size  field
+0       4     magic = "ABFS"
+4       1     protocol_version = 1
+5       1     profile_id = 1
+6       1     frame_type = 1 (BF_SOUNDING)
+7       1     flags
+8       1     num_tx_antennas = 1
+9       1     num_rx_antennas_expected = 1
+10      1     num_spatial_streams = 1
+11      1     num_bf_ltf = 8
+12      2     training_sequence_id
+14      2     bf_data_length_bytes = 108
+
+BF-STF
+------
+
+Un símbolo OFDM de 80 muestras, con CP de 16 y BPSK conocida en las 52
+subportadoras. Usa el mismo generador de secuencia que BF-LTF con sequence_id
+fijo 0xB57F. En v1 sirve como guarda activa y estabilización; el RX no publica
+su estimación como feature.
+
+BF-LTF
+------
+
+Ocho símbolos OFDM completos, cada uno con BPSK conocida en las 52
+subportadoras. La secuencia se genera de forma continua mediante este LFSR de
+16 bits, compartido por Python TX y C++ RX:
+
+state = training_sequence_id, que debe ser distinto de cero
+feedback = bit0 XOR bit2 XOR bit3 XOR bit5
+state = (state >> 1) OR (feedback << 15)
+X = +1 si bit0(state)=1; -1 en caso contrario
+
+Se generan 8*52 valores consecutivos, en orden:
+
+symbol 0, subcarriers -26..-1,+1..+26
+symbol 1, subcarriers -26..-1,+1..+26
+...
+symbol 7, subcarriers -26..-1,+1..+26
+
+El RX calcula H[m,k]=FFT(Y[m])[k]/X[m,k]. Después elimina de cada símbolo una
+rotación de fase común estimada contra la CSI L-LTF legacy; así el CFO/fase
+común residual no se confunde con sensing. Conserva los 416 complejos sin
+promediarlos y mantiene la estructura diferencial entre subportadoras. La
+escala absoluta incluye la normalización OFDM del transmisor y debe tratarse de
+manera consistente durante el análisis.
+
+BF-DATA
+-------
+
+108 bytes little-endian antes de codificar:
+
+offset  size  field
+0       8     magic = "ALBBFLK1"
+8       1     protocol_version
+9       1     frame_type
+10      2     header_length_bytes = 108
+12      4     flags
+16      4     experiment_id
+20      4     session_id
+24      2     transmitter_id
+26      2     receiver_group_id
+28      8     packet_counter
+36      4     burst_id
+40      2     sounding_index
+42      2     beam_id
+44      2     codebook_id
+46      2     antenna_mask
+48      1     num_tx_antennas
+49      1     num_spatial_streams
+50      1     num_bf_ltf
+51      1     reserved_0
+52      2     training_sequence_id
+54      2     reserved_1
+56      4     training_seed
+60      8     center_frequency_hz
+68      4     sample_rate_hz
+72      4     bandwidth_hz
+76      2     tx_gain_db_x100, signed
+78      1     tx_channel
+79      1     tx_antenna_id
+80      4     frame_period_us
+84      8     tx_timestamp_ns
+92      8     scheduled_tx_time_ns
+100     4     header_crc32
+104     4     frame_fcs32
+
+CRC32 es el CRC-32 reflected 0xEDB88320 usado por el FCS WiFi:
+
+header_crc32 = CRC32(bytes[0:100])
+frame_fcs32  = CRC32(bytes[0:104])
+
+Los timestamps TX permanecen a cero y el flag de timestamp válido no se activa
+hasta que procedan realmente del programador UHD. No se etiqueta tiempo de
+construcción del host como si fuera tiempo RF.
+
+Validación RX
+-------------
+
+El RX exige:
+
+1. detección L-STF y sincronización legacy válidas;
+2. L-LTF y L-SIG válidos, RATE 6 Mb/s y LENGTH virtual 154;
+3. BF-SIG decodificado y todos sus parámetros SISO v1 válidos;
+4. ocho BF-LTF completos y training_sequence_id distinto de cero;
+5. BF-DATA decodificado con magic y longitud válidas;
+6. header_crc32 y frame_fcs32 válidos;
+7. coherencia BF-SIG/BF-DATA en antenas, streams, LTF y secuencia;
+8. filtros de experiment_id, transmitter_id y receiver_group_id.
+
+Salida JSONL
+------------
+
+El framework conserva waveform_type=4 para no romper el contrato común y añade
+waveform_type_name="bf_like". Los campos específicos principales son:
+
+schema                     "alb_bf_like_sounding_v1"
+profile_name               "alb_bf_like_siso_20mhz_v1"
+feature_name               "bf_ltf_csi"
+feature_dtype              "complex64"
+feature_shape              [8,52]
+feature_flatten_order       "C"
+feature_count              416
+complex_features           416 objetos {real,imag}
+valid                      true
+error                      ""
+
+Los identificadores de burst, sounding, beam, codebook, training, radio, CRC,
+métricas de sincronización y potencias BF-LTF se incluyen en numeric_metadata.
+
+Límites v1
+----------
+
+- SISO solamente. beam_id y codebook_id son identificadores lógicos.
+- BF-STF no se publica como feature.
+- No hay SVD útil en SISO: H es escalar por subportadora. La interfaz queda
+  preparada para una futura extensión MIMO, que requerirá mapping ortogonal,
+  calibración entre cadenas y cambios explícitos de versión/perfil.
+- No se afirma que tx_timestamp_ns sea válido mientras no venga de UHD.
