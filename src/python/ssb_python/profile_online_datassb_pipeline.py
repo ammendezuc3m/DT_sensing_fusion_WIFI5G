@@ -24,6 +24,7 @@ import csv
 import json
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -44,7 +45,7 @@ def parse_args() -> argparse.Namespace:
         description="Profile live Python UHD capture + PSS + OFDM dataSSB extraction."
     )
 
-    parser.add_argument("--serial", default="34B73C3", help="USRP serial.")
+    parser.add_argument("--serial", required=True, help="USRP serial.")
     parser.add_argument("--freq", type=float, default=3541.44e6, help="Center frequency in Hz.")
     parser.add_argument("--rate", type=float, default=15.36e6, help="Sample rate in Hz.")
     parser.add_argument("--gain", type=float, default=60.0, help="RX gain in dB.")
@@ -91,6 +92,9 @@ def configure_usrp(args: argparse.Namespace) -> uhd.usrp.MultiUSRP:
     if args.antenna:
         usrp.set_rx_antenna(args.antenna, ch)
 
+    # En no-sync cada receptor inicia una época UHD local e independiente.
+    # Esto no introduce PPS, 10 MHz ni una referencia común entre USRPs.
+    usrp.set_time_now(uhd.types.TimeSpec(0.0))
     time.sleep(args.settle_sec)
 
     print(f"Motherboard:      {usrp.get_mboard_name()}")
@@ -112,12 +116,20 @@ def make_rx_streamer(usrp: uhd.usrp.MultiUSRP, channel: int):
     return rx_streamer
 
 
-def capture_one_block(
+@dataclass(frozen=True)
+class CapturedBlock:
+    waveform: np.ndarray
+    block_start_device_ticks: int
+    tick_rate_hz: int
+
+
+def capture_one_block_with_metadata(
     rx_streamer,
     total_samples: int,
     max_samps: int,
+    sample_rate_hz: float,
     timeout: float = 3.0,
-) -> np.ndarray:
+) -> CapturedBlock:
     metadata = uhd.types.RXMetadata()
     output = np.empty(total_samples, dtype=np.complex64)
     buffer = np.empty(max_samps, dtype=np.complex64)
@@ -128,6 +140,7 @@ def capture_one_block(
     rx_streamer.issue_stream_cmd(cmd)
 
     received = 0
+    block_start_device_ticks: int | None = None
 
     while received < total_samples:
         n_to_recv = min(max_samps, total_samples - received)
@@ -137,9 +150,51 @@ def capture_one_block(
             raise RuntimeError(f"UHD RX error: {metadata.strerror()}")
 
         if num_rx > 0:
+            if block_start_device_ticks is None:
+                if not metadata.has_time_spec:
+                    raise RuntimeError(
+                        "UHD RX metadata missing time_spec for first sample"
+                    )
+                block_start_device_ticks = int(
+                    round(metadata.time_spec.get_real_secs() * sample_rate_hz)
+                )
             output[received : received + num_rx] = buffer[:num_rx]
             received += num_rx
 
+    if block_start_device_ticks is None:
+        raise RuntimeError("UHD RX returned no timestamped samples")
+    return CapturedBlock(
+        waveform=output,
+        block_start_device_ticks=block_start_device_ticks,
+        tick_rate_hz=int(round(sample_rate_hz)),
+    )
+
+
+def capture_one_block(
+    rx_streamer,
+    total_samples: int,
+    max_samps: int,
+    timeout: float = 3.0,
+) -> np.ndarray:
+    """Compatibility wrapper for profiling callers without timestamp output."""
+    metadata = uhd.types.RXMetadata()
+    output = np.empty(total_samples, dtype=np.complex64)
+    buffer = np.empty(max_samps, dtype=np.complex64)
+
+    cmd = uhd.types.StreamCMD(uhd.types.StreamMode.num_done)
+    cmd.num_samps = total_samples
+    cmd.stream_now = True
+    rx_streamer.issue_stream_cmd(cmd)
+
+    received = 0
+    while received < total_samples:
+        n_to_recv = min(max_samps, total_samples - received)
+        num_rx = rx_streamer.recv(buffer[:n_to_recv], metadata, timeout)
+        if metadata.error_code != uhd.types.RXMetadataErrorCode.none:
+            raise RuntimeError(f"UHD RX error: {metadata.strerror()}")
+        if num_rx > 0:
+            output[received : received + num_rx] = buffer[:num_rx]
+            received += num_rx
     return output
 
 

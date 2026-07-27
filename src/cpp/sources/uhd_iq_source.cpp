@@ -228,16 +228,22 @@ IqReadResult UhdIqSource::read(
             );
         }
 
-        if (
-            first_metadata
-            && metadata.has_time_spec
-        ) {
-            result.timestamp_ns =
-                seconds_to_nanoseconds(
-                    metadata.time_spec
-                        .get_real_secs()
+        if (first_metadata && received > 0U) {
+            if (!metadata.has_time_spec) {
+                throw std::runtime_error(
+                    "UHD RX: primer chunk sin time_spec"
                 );
-
+            }
+            result.has_timestamp = true;
+            result.timestamp_ticks = static_cast<std::uint64_t>(
+                std::llround(
+                    metadata.time_spec.get_real_secs()
+                    * sample_rate_hz()
+                )
+            );
+            result.timestamp_ns = seconds_to_nanoseconds(
+                metadata.time_spec.get_real_secs()
+            );
             first_metadata = false;
         }
 

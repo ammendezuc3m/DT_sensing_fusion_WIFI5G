@@ -641,15 +641,40 @@ int main(int argc, char** argv) {
                                 tail.size()
                             );
 
-                        online_block.block.timestamp_ns =
-                            read_result.timestamp_ns;
-
                         online_block.block.sample_rate_hz =
                             source.sample_rate_hz();
 
                         online_block.block
                             .center_frequency_hz =
                             source.center_frequency_hz();
+
+                        if (read_result.has_timestamp) {
+                            const auto overlap_samples =
+                                static_cast<std::uint64_t>(
+                                    tail.size()
+                                );
+                            if (
+                                read_result.timestamp_ticks
+                                < overlap_samples
+                            ) {
+                                throw std::runtime_error(
+                                    "Timestamp UHD menor que el "
+                                    "solapamiento conservado"
+                                );
+                            }
+                            online_block.block.has_timestamp =
+                                true;
+                            online_block.block.timestamp_ticks =
+                                read_result.timestamp_ticks
+                                - overlap_samples;
+                            online_block.block.timestamp_ns =
+                                samples_to_ns(
+                                    online_block.block
+                                        .timestamp_ticks,
+                                    online_block.block
+                                        .sample_rate_hz
+                                );
+                        }
 
                         online_block.block.samples.reserve(
                             tail.size()
@@ -960,6 +985,22 @@ int main(int argc, char** argv) {
                                     {"sample_offset", frame.sample_offset},
                                     {"block_first_sample", item->block.first_sample_index},
                                     {"block_sample_count", item->block.samples.size()},
+                                    {"has_rx_device_time", frame.has_rx_device_time},
+                                    {"block_start_device_ticks",
+                                        frame.rx_block_start_ticks},
+                                    {"detector_offset_samples",
+                                        frame.sample_offset
+                                        - item->block.first_sample_index},
+                                    {"event_device_ticks",
+                                        frame.rx_timestamp_ticks},
+                                    {"device_tick_rate_hz",
+                                        frame.rx_tick_rate_hz},
+                                    {"reference_point", is_wifi_beacon
+                                        ? "wifi_ppdu_start"
+                                        : "waveform_start"},
+                                    {"canonical_timestamp_semantics",
+                                        "local_usrp_device_time_first_sample_"
+                                        "plus_detector_offset_samples"},
                                     {"host_received_steady_ns", item->host_received_ns},
                                     {"processing_started_steady_ns", processing_started_ns},
                                     {"json_finished_steady_ns", json_finished_ns},
@@ -998,9 +1039,9 @@ int main(int argc, char** argv) {
                                         csi_finished_ns - packet_end_host_ns
                                     ) / 1000U},
                                     {"radio_time_semantics",
-                                        "estimated_from_block_end_host_delivery_"
-                                        "and_sample_offset_includes_usb_host_"
-                                        "delivery_uncertainty"}
+                                        "host_operational_estimate_only_"
+                                        "includes_usb_delivery_uncertainty_"
+                                        "not_acquisition_alignment"}
                                 };
                                 write_jsonl(
                                     *frame_timing_output,
@@ -1092,6 +1133,16 @@ int main(int argc, char** argv) {
                                     : "waveform_block_timing_v1"},
                                 {"first_sample", item->block.first_sample_index},
                                 {"sample_count", item->block.samples.size()},
+                                {"has_rx_device_time",
+                                    item->block.has_timestamp},
+                                {"block_start_device_ticks",
+                                    item->block.timestamp_ticks},
+                                {"device_tick_rate_hz",
+                                    static_cast<std::uint64_t>(
+                                        std::llround(
+                                            item->block.sample_rate_hz
+                                        )
+                                    )},
                                 {"host_received_steady_ns", item->host_received_ns},
                                 {"queue_wait_us", (
                                     processing_started_ns

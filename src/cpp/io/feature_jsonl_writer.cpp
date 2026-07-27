@@ -77,6 +77,18 @@ void FeatureJsonlWriter::write(
     object["sample_offset"] =
         frame.sample_offset;
 
+    object["has_rx_device_time"] =
+        frame.has_rx_device_time;
+
+    object["rx_block_start_ticks"] =
+        frame.rx_block_start_ticks;
+
+    object["rx_timestamp_ticks"] =
+        frame.rx_timestamp_ticks;
+
+    object["rx_tick_rate_hz"] =
+        frame.rx_tick_rate_hz;
+
     object["rx_timestamp_ns"] =
         frame.rx_timestamp_ns;
 

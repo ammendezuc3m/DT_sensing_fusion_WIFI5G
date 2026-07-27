@@ -54,6 +54,18 @@ inline nlohmann::json feature_frame_to_json(
     output["sample_offset"] =
         frame.sample_offset;
 
+    output["has_rx_device_time"] =
+        frame.has_rx_device_time;
+
+    output["rx_block_start_ticks"] =
+        frame.rx_block_start_ticks;
+
+    output["rx_timestamp_ticks"] =
+        frame.rx_timestamp_ticks;
+
+    output["rx_tick_rate_hz"] =
+        frame.rx_tick_rate_hz;
+
     output["rx_timestamp_ns"] =
         frame.rx_timestamp_ns;
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import signal
 import sys
 import time
 from collections import deque
@@ -27,7 +28,7 @@ if str(SSB_DIR) not in sys.path:
 
 from cfo_utils import apply_frequency_correction  # noqa: E402
 from profile_online_datassb_pipeline import (  # noqa: E402
-    capture_one_block,
+    capture_one_block_with_metadata,
     configure_usrp,
     extract_rxgrid_from_waveform,
     make_rx_streamer,
@@ -90,6 +91,17 @@ def analyze(
 
 def main() -> int:
     args = arguments()
+    stop_requested = False
+
+    def request_stop(_signum, _frame) -> None:
+        nonlocal stop_requested
+        stop_requested = True
+        print(
+            "STOP_REQUESTED | finishing current capture and queued DSP",
+            flush=True,
+        )
+
+    previous_sigint = signal.signal(signal.SIGINT, request_stop)
     processing_workers = args.processing_workers
     anchor = load_anchor(args.clock_anchor)
     for path in (
@@ -123,16 +135,20 @@ def main() -> int:
     ncellid = args.force_ncellid
     ibar_ssb = args.force_ibar_ssb
     lock_attempts = 0
-    while ncellid is None or ibar_ssb is None:
+    while (
+        not stop_requested
+        and (ncellid is None or ibar_ssb is None)
+    ):
         lock_attempts += 1
-        waveform = capture_one_block(
+        captured_block = capture_one_block_with_metadata(
             rx_streamer=streamer,
             total_samples=samples_per_block,
             max_samps=max_samples,
+            sample_rate_hz=actual_rate,
         )
         try:
             locked = analyze(
-                waveform,
+                captured_block.waveform,
                 args,
                 cfo_hz,
                 actual_rate,
@@ -144,6 +160,14 @@ def main() -> int:
         except ValueError:
             if lock_attempts >= 20:
                 raise RuntimeError("Could not lock 5G cell in 20 attempts")
+    if stop_requested:
+        signal.signal(signal.SIGINT, previous_sigint)
+        print(
+            "SUMMARY | captured=0 | valid=0 | invalid=0 | capture_errors=0",
+            flush=True,
+        )
+        return 130
+
     print(
         "READY | joint_5g_hssb_parallel "
         f"| rate={actual_rate:.3f} | freq={actual_frequency:.3f} "
@@ -179,6 +203,10 @@ def main() -> int:
                 timing = result["timing"]
                 breakdown = result["breakdown"]
                 timing_offset = int(timing["timing_offset_samples"])
+                event_device_ticks = (
+                    capture["block_start_device_ticks"]
+                    + timing_offset
+                )
                 event_monotonic_ns = (
                     capture["finished_monotonic_ns"]
                     - block_duration_ns
@@ -197,6 +225,18 @@ def main() -> int:
                     "iteration": iteration,
                     "valid": True,
                     "error": "",
+                    "clock_domain": "local_device_epoch",
+                    "block_start_device_ticks": capture[
+                        "block_start_device_ticks"
+                    ],
+                    "detector_offset_samples": timing_offset,
+                    "event_device_ticks": event_device_ticks,
+                    "device_tick_rate_hz": capture["tick_rate_hz"],
+                    "reference_point": "ssb_pss_start",
+                    "canonical_timestamp_semantics": (
+                        "local_usrp_device_time_first_sample_plus_"
+                        "detector_offset_samples"
+                    ),
                     "event_monotonic_ns": event_monotonic_ns,
                     "event_unix_ns": event_unix_ns,
                     "timestamp_unix": event_unix_ns / 1e9,
@@ -205,12 +245,10 @@ def main() -> int:
                         tz=timezone.utc,
                     ).isoformat(),
                     "timestamp_semantics": (
-                        "estimated RF PSS event from block end and sample "
-                        "offset; receiver-host monotonic clock converted with "
-                        "its own realtime anchor; cross-host accuracy depends "
-                        "on NTP and USB delivery uncertainty"
+                        "host_operational_estimate_only_from_block_end_and_"
+                        "detector_offset; cross_host_use_requires_ntp_anchors_"
+                        "and_is_not_acquisition_alignment"
                     ),
-                    "clock_anchor_host": anchor.get("host"),
                     "clock_anchor_schema": anchor["schema"],
                     "clock_anchor_uncertainty_ns": anchor[
                         "sampling_uncertainty_ns"
@@ -226,7 +264,6 @@ def main() -> int:
                     "sample_rate_hz": actual_rate,
                     "cfo_hz": cfo_hz,
                     "usrp": {
-                        "serial": args.serial,
                         "channel": args.channel,
                         "gain_db": actual_gain,
                     },
@@ -306,13 +343,14 @@ def main() -> int:
                 rxgrid_binary.flush()
                 hssb_binary.flush()
 
-        while time.monotonic() < deadline:
+        while not stop_requested and time.monotonic() < deadline:
             capture_started = time.monotonic_ns()
             try:
-                waveform = capture_one_block(
+                captured_block = capture_one_block_with_metadata(
                     rx_streamer=streamer,
                     total_samples=samples_per_block,
                     max_samps=max_samples,
+                    sample_rate_hz=actual_rate,
                 )
             except RuntimeError as error:
                 capture_errors += 1
@@ -327,10 +365,14 @@ def main() -> int:
                 "started_monotonic_ns": capture_started,
                 "finished_monotonic_ns": capture_finished,
                 "finished_unix_ns": time.time_ns(),
+                "block_start_device_ticks": (
+                    captured_block.block_start_device_ticks
+                ),
+                "tick_rate_hz": captured_block.tick_rate_hz,
             }
             future = pool.submit(
                 analyze,
-                waveform,
+                captured_block.waveform,
                 args,
                 cfo_hz,
                 actual_rate,
@@ -349,6 +391,7 @@ def main() -> int:
         f"| invalid={invalid_rows} | capture_errors={capture_errors}",
         flush=True,
     )
+    signal.signal(signal.SIGINT, previous_sigint)
     return 0 if valid_rows > 0 else 3
 
 

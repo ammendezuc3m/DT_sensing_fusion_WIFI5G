@@ -310,11 +310,21 @@ FeatureFrame WifiNonHtProcessor::make_feature_frame(
     frame.center_frequency_hz =
         block.center_frequency_hz;
 
-    if (block.timestamp_ns != 0U) {
-        const std::uint64_t relative_samples =
-            global_packet_start
-            - block.first_sample_index;
+    const std::uint64_t relative_samples =
+        global_packet_start
+        - block.first_sample_index;
 
+    if (block.has_timestamp) {
+        frame.has_rx_device_time = true;
+        frame.rx_block_start_ticks =
+            block.timestamp_ticks;
+        frame.rx_timestamp_ticks =
+            block.timestamp_ticks
+            + relative_samples;
+        frame.rx_tick_rate_hz =
+            static_cast<std::uint64_t>(
+                std::llround(block.sample_rate_hz)
+            );
         const auto relative_time_ns =
             static_cast<std::uint64_t>(
                 (

@@ -23,6 +23,10 @@ struct FeatureFrame {
     std::uint64_t packet_counter{0};
 
     std::uint64_t sample_offset{0};
+    bool has_rx_device_time{false};
+    std::uint64_t rx_block_start_ticks{0};
+    std::uint64_t rx_timestamp_ticks{0};
+    std::uint64_t rx_tick_rate_hz{0};
     std::uint64_t rx_timestamp_ns{0};
     std::uint64_t tx_timestamp_ns{0};
     std::uint64_t scheduled_tx_time_ns{0};

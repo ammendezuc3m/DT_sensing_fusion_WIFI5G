@@ -12,8 +12,14 @@ struct IqReadResult {
     std::size_t samples_received{0};
 
     /*
-     * Timestamp de la primera muestra del bloque.
+     * Tiempo UHD exacto de la primera muestra recibida.
+     *
+     * timestamp_ticks usa el reloj local del dispositivo y
+     * no es comparable con el de otro USRP sin una referencia
+     * común. timestamp_ns se conserva por compatibilidad.
      */
+    bool has_timestamp{false};
+    std::uint64_t timestamp_ticks{0};
     std::uint64_t timestamp_ns{0};
 
     bool timeout{false};
