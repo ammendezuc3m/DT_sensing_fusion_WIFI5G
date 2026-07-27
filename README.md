@@ -2,7 +2,7 @@
 
 Integrated 5G SSB and WiFi beacon CSI sensing repository using USRP B210 radios.
 
-This repository contains two complementary sensing pipelines:
+This repository contains three complementary sensing pipelines:
 
 ```text
 1. 5G SSB sensing
@@ -11,9 +11,16 @@ This repository contains two complementary sensing pipelines:
 2. WiFi beacon CSI sensing
    Active TX/RX pipeline where one USRP transmits 802.11a/g beacon frames and
    another USRP extracts CSI from the received WiFi L-LTF.
+
+3. ALB BF-like sounding
+   Proprietary SISO WiFi-like TX/RX waveform with eight known BF-LTF symbols
+   and a per-frame complex feature of shape [8,52]. See
+   `docs/ALB_BF_LIKE_GOLAY52_V2.txt`.
 ```
 
-The recommended deployment path is Python-only. MATLAB material is kept only as historical/reference material for the original 5G validation workflow.
+The 5G deployment path is Python-only. The online WiFi beacon and BF-like
+receivers use the shared C++ waveform pipeline; MATLAB material is kept only as
+historical/reference material for the original validation workflows.
 
 ---
 

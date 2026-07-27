@@ -1,0 +1,446 @@
+ALB BF-LIKE GOLAY-52 SISO 20 MHz v2
+ESPECIFICACION, GENERACION, RECEPCION Y VALIDACION RF
+=====================================================
+
+Estado del documento: implementado y probado sobre USRP B210
+Fecha de verificacion: 2026-07-21
+
+
+1. QUE ES Y QUE NO ES
+---------------------
+
+Esta es una waveform propietaria de sounding SISO para sub-6 GHz. Utiliza
+OFDM de 20 MHz y coloca una pareja Golay complementaria directamente sobre
+las 52 subportadoras activas. La prueba real se hizo a 2.462 GHz.
+
+Golay es una construccion matematica y no esta ligada a una frecuencia. Este
+perfil NO implementa IEEE 802.11ad/ay, DMG/EDMG, TRN direccional, AWV, barrido
+de haces ni arrays de antenas. Tampoco es un beacon IEEE 802.11 normal: usa un
+preambulo legacy para deteccion y campos propietarios BF-SIG/BF-DATA.
+
+Las antenas actuales son SISO:
+
+  num_tx_antennas             1
+  num_rx_antennas_expected    1
+  num_spatial_streams         1
+  antenna_mask                0x0001
+  beam_id / codebook_id       0 / 0 (solo etiquetas, sin beam real)
+
+
+2. IDENTIDAD DEL PERFIL
+-----------------------
+
+  profile_id                   2
+  profile_name                 alb_bf_like_golay52_siso_20mhz_v2
+  protocol_version             1
+  training_sequence_id         0x5201 (20993)
+  sample_rate                  20 000 000 muestras/s
+  ancho de banda nominal       20 000 000 Hz
+  FFT / CP                     64 / 16 muestras
+  subportadoras activas        -26..-1,+1..+26 (52)
+  BF-LTF                       8 (cuatro parejas Ga/Gb)
+  periodo nominal              100 ms
+  feature RX                   bf_ltf_csi complex64 [8,52]
+  orden feature                C: simbolo primero, subportadora despues
+
+El perfil anterior profile_id=1 con training LFSR sigue soportado. TX y RX
+rechazan un profile_id o training_sequence_id incompatible para no mezclar
+datasets.
+
+
+3. TRAMA FISICA COMPLETA
+------------------------
+
+Campo          Inicio   Fin     Muestras   Duracion a 20 Msps
+Guard pre           0     160        160          8 us
+L-STF             160     320        160          8 us
+L-LTF             320     480        160          8 us
+L-SIG             480     560         80          4 us
+BF-SIG            560    1120        560         28 us (7 simbolos)
+BF-STF           1120    1200         80          4 us
+BF-LTF[0]        1200    1280         80          4 us: Ga52
+BF-LTF[1]        1280    1360         80          4 us: Gb52
+BF-LTF[2]        1360    1440         80          4 us: Ga52
+BF-LTF[3]        1440    1520         80          4 us: Gb52
+BF-LTF[4]        1520    1600         80          4 us: Ga52
+BF-LTF[5]        1600    1680         80          4 us: Gb52
+BF-LTF[6]        1680    1760         80          4 us: Ga52
+BF-LTF[7]        1760    1840         80          4 us: Gb52
+BF-DATA          1840    4800       2960        148 us (37 simbolos)
+Guard post       4800    4960        160          8 us
+
+Total: 4960 muestras = 248 us. El periodo de 100 ms contiene la trama al
+principio y ceros el resto del periodo.
+
+L-STF realiza deteccion y CFO grueso. L-LTF realiza sincronizacion fina, CFO
+fino y CSI legacy. L-SIG usa RATE=6 Mb/s y LENGTH virtual=154 para anunciar
+los 53 simbolos posteriores. BF-SIG y BF-DATA se codifican por separado con:
+
+  SERVICE16=0, bytes LSB-first, TAIL6=0, PAD a N_DBPS=24,
+  scrambler de 7 bits con estado 0x5D, convolucional K=7 rate 1/2
+  (133/171 octal), interleaver legacy, BPSK e IFFT64+CP16.
+
+BF-STF conserva el entrenamiento fijo v1 con sequence_id=0xB57F. Golay se
+introduce en BF-LTF, no en BF-STF ni dentro de los 108 bytes BF-DATA.
+
+
+4. PAREJA GOLAY-52 Y MAPPING
+----------------------------
+
+Pareja base binaria de longitud 26:
+
+A26 =
+ + + + + - + + - - + - + - + - - + - + + + - - + + +
+
+B26 =
+ + + + + - + + - - + - + + + + + - + - - - + + - - -
+
+Construccion exacta:
+
+  Ga52 = [A26,  B26]
+  Gb52 = [A26, -B26]
+
+Propiedad verificada por test para la autocorrelacion aperiódica:
+
+  R_Ga[l] + R_Gb[l] = 104, para l=0
+  R_Ga[l] + R_Gb[l] =   0, para todo l distinto de 0
+
+Cada vector se asigna en este orden de frecuencia:
+
+  -26,-25,...,-1,+1,+2,...,+26
+
+Cada valor es BPSK real {-1,+1}. DC y guardas quedan a cero. Se aplica IFFT64
+normalizada por 64/sqrt(52) y CP16. No se recorta una secuencia de 64: se usa
+una pareja complementaria exacta de longitud 52.
+
+Los ocho BF-LTF transmiten cuatro repeticiones Ga52/Gb52. Esto conserva ocho
+observaciones temporales y permite estudiar estabilidad, fase diferencial y
+Doppler sin promediar obligatoriamente.
+
+
+5. BF-SIG: 16 BYTES
+-------------------
+
+Todos los enteros multibyte son little-endian.
+
+Offset Bytes Tipo  Campo                       Valor v2
+0      4     ASCII magic                       "ABFS"
+4      1     u8    protocol_version            1
+5      1     u8    profile_id                  2
+6      1     u8    frame_type                  1 = BF_SOUNDING
+7      1     u8    flags                       normalmente 0x02
+8      1     u8    num_tx_antennas             1
+9      1     u8    num_rx_antennas_expected    1
+10     1     u8    num_spatial_streams         1
+11     1     u8    num_bf_ltf                  8
+12     2     u16   training_sequence_id        0x5201
+14     2     u16   bf_data_length_bytes        108
+
+Bytes canonicos:
+
+  41 42 46 53 01 02 01 02 01 01 01 08 01 52 6c 00
+
+
+6. BF-DATA: 108 BYTES
+---------------------
+
+Offset Bytes Tipo   Campo
+0      8     ASCII  magic = "ALBBFLK1"
+8      1     u8     protocol_version = 1
+9      1     u8     frame_type = 1
+10     2     u16    header_length_bytes = 108
+12     4     u32    flags
+16     4     u32    experiment_id
+20     4     u32    session_id
+24     2     u16    transmitter_id
+26     2     u16    receiver_group_id
+28     8     u64    packet_counter
+36     4     u32    burst_id
+40     2     u16    sounding_index
+42     2     u16    beam_id
+44     2     u16    codebook_id
+46     2     u16    antenna_mask
+48     1     u8     num_tx_antennas
+49     1     u8     num_spatial_streams
+50     1     u8     num_bf_ltf
+51     1     u8     reserved_0 = 0
+52     2     u16    training_sequence_id = 0x5201
+54     2     u16    reserved_1 = 0
+56     4     u32    training_seed
+60     8     u64    center_frequency_hz
+68     4     u32    sample_rate_hz
+72     4     u32    bandwidth_hz
+76     2     i16    tx_gain_db_x100
+78     1     u8     tx_channel
+79     1     u8     tx_antenna_id
+80     4     u32    frame_period_us
+84     8     u64    tx_timestamp_ns
+92     8     u64    scheduled_tx_time_ns
+100    4     u32    header_crc32 = CRC32(bytes[0:100])
+104    4     u32    frame_fcs32  = CRC32(bytes[0:104])
+
+BF-DATA no transporta las 416 muestras Golay. Lleva la identidad y los
+metadatos necesarios para interpretar una secuencia que TX y RX conocen
+localmente. packet_counter permite saber exactamente que tramas se pierden.
+
+Ejemplo canonico con experiment_id=2026072012, session_id=2012, contador=0,
+2.462 GHz, 20 Msps, ganancia solicitada 76 dB y periodo 100 ms:
+
+000: 41 4c 42 42 46 4c 4b 31 01 01 6c 00 02 00 00 00
+016: cc 67 c3 78 dc 07 00 00 01 00 00 00 00 00 00 00
+032: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 01 00
+048: 01 01 08 00 01 52 00 00 01 00 00 00 80 23 bf 92
+064: 00 00 00 00 00 2d 31 01 00 2d 31 01 b0 1d 00 00
+080: a0 86 01 00 00 00 00 00 00 00 00 00 00 00 00 00
+096: 00 00 00 00 d4 61 97 2e 1c df 44 21
+
+  header_crc32 = 0x2e9761d4
+  frame_fcs32  = 0x2144df1c
+
+
+7. GENERACION TX Y RECEPCION RX
+-------------------------------
+
+TX:
+
+  1. Construye BF-SIG y BF-DATA para cada packet_counter.
+  2. Genera preambulo legacy, BF-STF y cuatro parejas Ga/Gb.
+  3. Normaliza la trama completa a un pico digital de 0.68.
+  4. La coloca cada 100 ms dentro de un burst continuo rellenado con ceros.
+  5. La USRP transmite fc32/sc16 a 20 Msps y 2.462 GHz.
+
+RX:
+
+  1. Detecta periodicidad L-STF mediante Schmidl-Cox.
+  2. Correlaciona el preambulo y corrige CFO.
+  3. Valida L-SIG, BF-SIG, profile_id=2 y sequence_id=0x5201.
+  4. Para cada BF-LTF m y subportadora k calcula:
+
+       H[m,k] = FFT(Y[m])[k] / G[m,k]
+
+     donde G alterna Ga52/Gb52.
+  5. Alinea la fase comun respecto a L-LTF.
+  6. Decodifica BF-DATA, comprueba magic, coherencia, CRC/FCS y filtros.
+  7. Escribe los 416 complejos en JSONL y CF32 sin promediarlos.
+
+El receptor solo acepta una trama como propia después de superar todos esos
+controles; la ausencia de otras tramas BF-like en el canal no se usa como
+criterio de identidad.
+
+
+8. HUELLA REPRODUCIBLE DE LA WAVEFORM
+-------------------------------------
+
+Ejemplo canonico del apartado 6, NumPy complex64 little-endian:
+
+  muestras                              4960
+  pico antes de escalar                 2.588235855102539
+  RMS de la trama                       0.9674345254898071
+  PAPR                                  8.547645568847656 dB
+  SHA-256 antes de escalar:
+    a2a0eca3ad65accd6c21e867c7689b7eca423253ac563d687a09f660457d0184
+
+Tras escalar a pico 0.68:
+
+  SHA-256 CF32 little-endian:
+    d1c1d3176b681ffe3dce861280107c00dc2ac8fec33a8aaebeca0e18487d2b8a
+
+El perfil v1 medía 12.06 dB de PAPR en el mismo cálculo. Golay52 reduce el
+PAPR a 8.55 dB; no se observa saturacion causada por el nuevo training.
+
+
+9. PRUEBAS COMPLETADAS
+----------------------
+
+Pruebas deterministas:
+
+  - 6/6 unit tests Python.
+  - complementariedad exacta en todos los retardos no nulos.
+  - mapping Ga/Gb identico en TX Python y RX C++.
+  - compilacion C++ y ctest correctos.
+
+
+  - TX -> RX sintetico: 4/4 tramas, CSI [8,52].
+  - regresion profile_id=1 correcta.
+
+Pruebas RF iniciales a 2.462 GHz:
+
+  - 14/20 y 23/30 con threshold=0.9.
+  - 27/30 en una ejecucion online con threshold=0.8.
+  - todas las tramas sincronizadas se decodificaron y guardaron.
+  - cero overflow, timeout o discontinuidad.
+  - cierre exacto: filas * 416 * 8 bytes = tamaño CF32.
+
+Captura IQ comun de 30 tramas, reprocesada offline sin cambiar las muestras:
+
+  threshold 0.9 -> 22/30
+  threshold 0.8 -> 24/30
+  threshold 0.7 -> 26/30  (mejor resultado de esta captura)
+  threshold 0.6 -> 25/30
+  threshold 0.5 -> 25/30
+
+Bajar por debajo de 0.7 no mejora: crecen los falsos candidatos y algunos
+pueden enmascarar detecciones cercanas. Para esta captura, 0.7 es el mejor
+compromiso, pero debe validarse sobre una campaña mayor antes de fijarlo.
+
+
+10. SALIDA ONLINE Y MEDIDA DE LATENCIA
+---------------------------------------
+
+Cada trama valida genera una linea FeatureFrame JSONL y 416 complex64 en el
+CF32 (3328 bytes). El contenedor es el mismo que usa WiFi, pero no el tamano:
+el beacon guarda [52] y BF-like guarda [8,52], ocho veces mas CSI.
+
+Con write_timings=true el RX genera tambien:
+
+  frame-timings.jsonl
+  block-timings.jsonl
+
+Los campos principales por trama son:
+
+  json_write_us              serializacion, escritura y flush del JSONL
+  csi_write_us               escritura y flush de los 416 complex64
+  output_total_us            coste conjunto de ambas salidas
+  block_received_to_json_us  entrega del bloque host -> JSONL terminado
+  block_received_to_csi_us   entrega del bloque host -> CF32 terminado
+  packet_start_to_json_us    inicio estimado de trama RF -> JSONL terminado
+  packet_start_to_csi_us     inicio estimado de trama RF -> CF32 terminado
+  packet_end_to_json_us      fin estimado de trama RF -> JSONL terminado
+  packet_end_to_csi_us       fin estimado de trama RF -> CF32 terminado
+
+Para BF-like, packet_duration_us=232 us mide desde el inicio de L-STF hasta el
+final de BF-DATA; excluye los guards pre/post. Los tiempos packet_* se estiman
+mediante el offset de muestras dentro del bloque y el instante de entrega del
+bloque al host. Incluyen incertidumbre USB/UHD/sistema operativo y son tiempos
+operacionales, no timestamps RF calibrados ni comparables entre relojes de PCs.
+
+La campana reproducible y su CSV estan documentados en:
+
+  tests/bf_like/campaign/README.md
+
+
+11. DIAGNOSTICO DE LAS PERDIDAS RF
+----------------------------------
+
+Las perdidas NO ocurren dentro del procesamiento Golay:
+
+  sincronizados = decodificados = publicados = guardados
+
+cuando el preambulo llega util. Hay dos causas observadas directamente en la
+captura IQ real:
+
+A) Transitorio al abrir el burst TX
+
+  contador 0, L-STF: aproximadamente -52.5 dBFS
+  tramas estables:   aproximadamente -44.0 dBFS
+
+La primera trama llega unos 8.5 dB mas debil. El buffer continuo comienza con
+la trama en el sample cero del burst UHD, sin un lead-in de ceros. Dependiendo
+del threshold, el contador 0 no genera una meseta L-STF suficiente.
+
+B) Colisiones con emisiones mas fuertes en el canal WiFi
+
+En la captura comun, las tramas no recuperables 7, 8, 10 y 11 coinciden con:
+
+  contador 7:  potencia L-STF aproximada -32.4 dBFS
+  contador 8:  potencia L-STF aproximada -21.9 dBFS
+  contador 10: potencia L-STF aproximada -22.2 dBFS
+  contador 11: potencia L-STF aproximada -22.6 dBFS
+
+Nuestra trama aislada llega cerca de -44 dBFS. Esos intervalos contienen una
+emision externa entre 12 y 22 dB mas fuerte que tapa el preambulo. Cambiar
+Golay no puede recuperar un paquete cuyo L-STF/L-LTF ha quedado destruido
+antes de alcanzar BF-LTF.
+
+Tambien se probaron 2.472 GHz y un suelo de potencia mas alto. Ninguna opcion
+mejoro el resultado: 2.472 GHz produjo mas candidatos, y elevar minimum_power
+redujo falsos candidatos pero no las colisiones fuertes.
+
+
+12. CAMBIOS RECOMENDADOS ANTES DE UNA CAMPAÑA
+---------------------------------------------
+
+1. Añadir al burst continuo al menos un periodo inicial de ceros antes del
+   contador 0 y otro periodo final. No contabilizar ese lead-in como trama.
+2. Evaluar threshold=0.7 con una campaña suficientemente larga y guardar IQ
+   en una muestra representativa. No decidirlo por una unica run.
+3. Medir ocupacion y seleccionar el canal menos interferido del laboratorio.
+4. Si el canal debe compartirse, usar retransmision/redundancia o espaciar de
+   forma pseudoaleatoria las tramas para evitar colisiones repetitivas.
+5. Mantener packet_counter: permite detectar exactamente cada perdida.
+6. No promediar los ocho BF-LTF en adquisición; hacerlo solo offline.
+
+Estas recomendaciones todavia no forman parte del perfil v2 ni cambian sus
+bytes. El formato Golay52 está correctamente implementado; son mejoras del
+transporte RF y del detector.
+
+Recuperacion asistida y redundancia validadas
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Se probaron dos mecanismos en ficheros experimentales independientes:
+
+1. Timing forzado usando el periodo y los offsets de los contadores vecinos.
+   Recupero completamente los contadores 0, 26 y 28 omitidos por el detector.
+   No genero ningun CRC valido para 7, 8, 10 y 11, confirmando que esas cuatro
+   tramas estaban fisicamente corrompidas y no solo mal detectadas.
+
+2. Repeticion del mismo rango logico 0..29 en tres bursts separados. Cada
+   burst individual recibio 26/30, pero las perdidas ocurrieron en contadores
+   diferentes. La union de solo las dos primeras repeticiones cubrio 30/30.
+   Las tres repeticiones produjeron 78/90 copias validas, todas con CRC/FCS.
+
+El selector experimental conserva, para cada contador, la copia valida con
+mejor SNR BF-LTF. El resultado verificado contiene:
+
+  JSONL                       30 filas
+  contadores                  0..29 exactamente una vez
+  CF32                        99 840 bytes
+  cierre                      30 * 416 * 8 = 99 840 bytes
+
+Esta es una forma real de conseguir cobertura logica 100% en un canal
+compartido. No reconstruye el CSI del instante destruido: obtiene otra medida
+intacta con el mismo contador logico en un instante cercano. Para sensing, el
+intervalo entre replicas debe fijarse de acuerdo con la resolucion temporal
+que requiera el experimento.
+
+
+13. FICHEROS Y EJECUCION
+------------------------
+
+TX Golay52:
+
+  src/python/bf_sensing/tx_bf_like_golay52_usrp.py
+
+RX online:
+
+  configs/pipelines/bf_like_golay52_online.json
+
+Definicion Python y RX C++:
+
+  src/python/bf_sensing/bf_like_phy.py
+  src/cpp/waveforms/bf_like/bf_like_parser.cpp
+  src/cpp/waveforms/bf_like/bf_ltf_extractor.cpp
+  src/cpp/waveforms/bf_like/bf_like_processor.cpp
+
+Comandos completos: docs/BF_LIKE_RUNBOOK.md
+
+Herramientas experimentales de recuperacion, sin integracion en produccion:
+
+  tests/bf_like/experimental/forced_timing_decode.cpp
+  tests/bf_like/experimental/select_best_repetition.py
+  tests/bf_like/experimental/bf_like_golay52_rx_threshold070.json
+  tests/bf_like/experimental/README.md
+
+
+14. REFERENCIAS
+---------------
+
+MathWorks, wlanGolaySequence (implementacion WLAN para longitudes DMG
+32/64/128; se cita como referencia, no como formato copiado):
+https://www.mathworks.com/help/wlan/ref/wlangolaysequence.html
+
+IEEE 802.11bf Task Group:
+https://www.ieee802.org/11/Reports/tgbf_update.htm
+
+Este perfil usa longitud 52 porque existen exactamente 52 subportadoras
+activas. No afirma interoperabilidad IEEE 802.11ad/ay/bf.

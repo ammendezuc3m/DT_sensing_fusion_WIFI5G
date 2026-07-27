@@ -31,6 +31,23 @@ inline nlohmann::json feature_frame_to_json(
     output["experiment_id"] =
         frame.experiment_id;
 
+    if (!frame.schema.empty()) {
+        output["schema"] = frame.schema;
+        output["waveform_type_name"] = frame.waveform_type_name;
+        output["profile_name"] = frame.profile_name;
+        output["session_id"] = frame.session_id;
+        output["receiver_group_id"] = frame.receiver_group_id;
+        output["tx_timestamp_ns"] = frame.tx_timestamp_ns;
+        output["scheduled_tx_time_ns"] = frame.scheduled_tx_time_ns;
+        output["feature_name"] = frame.feature_name;
+        output["feature_dtype"] = frame.feature_dtype;
+        output["feature_shape"] = frame.feature_shape;
+        output["feature_flatten_order"] = frame.feature_flatten_order;
+        output["feature_count"] = frame.complex_features.size();
+        output["valid"] = frame.valid;
+        output["error"] = frame.error;
+    }
+
     output["packet_counter"] =
         frame.packet_counter;
 

@@ -1,0 +1,27 @@
+{
+  "protocol_version": 1,
+  "waveform_type": "BF_TRAINING",
+  "waveform_type_name": "bf_like",
+  "waveform_type_id": 4,
+  "profile_id": 1,
+  "profile_name": "alb_bf_like_siso_20mhz_v1",
+  "rf": {
+    "center_frequency_hz": 2462000000,
+    "sample_rate_hz": 20000000,
+    "bandwidth_hz": 20000000
+  },
+  "phy": {
+    "fft_size": 64,
+    "cyclic_prefix_samples": 16,
+    "active_subcarriers": 52,
+    "num_bf_ltf": 8,
+    "control_modulation": "BPSK_1_2",
+    "feature_name": "bf_ltf_csi",
+    "feature_shape": [8, 52],
+    "feature_flatten_order": "C"
+  },
+  "integrity": {
+    "header_crc32": "CRC32_IEEE_bytes_0_99",
+    "frame_fcs32": "CRC32_IEEE_bytes_0_103"
+  }
+}

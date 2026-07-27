@@ -31,12 +31,15 @@ Important:
 from __future__ import annotations
 
 import argparse
+from fractions import Fraction
 import inspect
 import json
 import math
 import os
+import queue
 import sys
 import tempfile
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -54,6 +57,32 @@ try:
     from .wifi_legacy_ofdm import SAMPLE_RATE, make_beacon_waveform
 except ImportError:
     from wifi_legacy_ofdm import SAMPLE_RATE, make_beacon_waveform
+
+try:
+    from ..bf_sensing.bf_like_phy import (
+        BfData,
+        GOLAY52_PROFILE_ID,
+        GOLAY52_PROFILE_NAME,
+        GOLAY52_TRAINING_SEQUENCE_ID,
+        NUM_BF_LTF,
+        PROFILE_ID as BF_PROFILE_ID,
+        PROFILE_NAME as BF_PROFILE_NAME,
+        build_bf_like_waveform,
+        describe_layout as describe_bf_layout,
+    )
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from bf_sensing.bf_like_phy import (
+        BfData,
+        GOLAY52_PROFILE_ID,
+        GOLAY52_PROFILE_NAME,
+        GOLAY52_TRAINING_SEQUENCE_ID,
+        NUM_BF_LTF,
+        PROFILE_ID as BF_PROFILE_ID,
+        PROFILE_NAME as BF_PROFILE_NAME,
+        build_bf_like_waveform,
+        describe_layout as describe_bf_layout,
+    )
 
 
 WIFI_24_GHZ_CHANNELS_HZ = {
@@ -350,22 +379,162 @@ class BeaconPacketBuilder(PacketBuilder):
 class BeamformingPacketBuilder(PacketBuilder):
     mode_name = "bf"
 
-    def __init__(self, **_: Any) -> None:
-        raise NotImplementedError(
-            "Beamforming mode is intentionally reserved but not fabricated here. "
-            "Its PHY/MAC format, number of TX chains, calibration and timing must be "
-            "defined before implementing the packet builder."
-        )
+    def __init__(
+        self,
+        *,
+        period_ms: float,
+        amplitude: float,
+        experiment_id: int,
+        session_id: int,
+        transmitter_id: int,
+        receiver_group_id: int,
+        burst_size: int,
+        beam_id: int,
+        codebook_id: int,
+        antenna_mask: int,
+        num_tx_antennas: int,
+        num_rx_antennas_expected: int,
+        num_spatial_streams: int,
+        num_bf_ltf: int,
+        profile_id: int,
+        training_sequence_id: int,
+        training_seed: int,
+        center_frequency_hz: float,
+        sample_rate_hz: float,
+        bandwidth_hz: float,
+        tx_gain_db: float,
+        tx_channel: int,
+        tx_antenna_id: int,
+        guard_samples: int,
+    ) -> None:
+        if period_ms <= 0:
+            raise ValueError("BF-like period must be positive")
+        if not 0 < amplitude <= 1.0:
+            raise ValueError("Amplitude must be in (0, 1]")
+        if burst_size <= 0:
+            raise ValueError("burst_size must be positive")
+        if num_bf_ltf != NUM_BF_LTF:
+            raise ValueError("ALB BF-like v1 requires exactly 8 BF-LTF")
+        if profile_id not in (BF_PROFILE_ID, GOLAY52_PROFILE_ID):
+            raise ValueError(f"Unsupported BF-like profile_id: {profile_id}")
+        if (
+            profile_id == GOLAY52_PROFILE_ID
+            and training_sequence_id != GOLAY52_TRAINING_SEQUENCE_ID
+        ):
+            raise ValueError(
+                "Golay52 profile requires --training-sequence-id 0x5201"
+            )
+        if num_tx_antennas != 1 or num_spatial_streams != 1:
+            raise ValueError("ALB BF-like v1 is SISO: one TX antenna and one stream")
+        if num_rx_antennas_expected != 1:
+            raise ValueError("ALB BF-like v1 expects one RX antenna")
+        self.period_ms = period_ms
+        self.amplitude = amplitude
+        self.experiment_id = experiment_id
+        self.session_id = session_id
+        self.transmitter_id = transmitter_id
+        self.receiver_group_id = receiver_group_id
+        self.burst_size = burst_size
+        self.beam_id = beam_id
+        self.codebook_id = codebook_id
+        self.antenna_mask = antenna_mask
+        self.num_tx_antennas = num_tx_antennas
+        self.num_rx_antennas_expected = num_rx_antennas_expected
+        self.num_spatial_streams = num_spatial_streams
+        self.num_bf_ltf = num_bf_ltf
+        self.profile_id = profile_id
+        self.training_sequence_id = training_sequence_id
+        self.training_seed = training_seed
+        self.center_frequency_hz = int(round(center_frequency_hz))
+        self.sample_rate_hz = int(round(sample_rate_hz))
+        self.bandwidth_hz = int(round(bandwidth_hz))
+        self.tx_gain_db_x100 = int(round(tx_gain_db * 100.0))
+        self.tx_channel = tx_channel
+        self.tx_antenna_id = tx_antenna_id
+        self.guard_samples = guard_samples
 
     @property
     def nominal_period_s(self) -> float:
-        raise NotImplementedError
+        return self.period_ms * 1e-3
 
     def build(self, packet_index: int) -> BuiltPacket:
-        raise NotImplementedError
+        bf_data = BfData(
+            experiment_id=self.experiment_id,
+            session_id=self.session_id,
+            transmitter_id=self.transmitter_id,
+            receiver_group_id=self.receiver_group_id,
+            packet_counter=packet_index,
+            burst_id=packet_index // self.burst_size,
+            sounding_index=packet_index % self.burst_size,
+            beam_id=self.beam_id,
+            codebook_id=self.codebook_id,
+            antenna_mask=self.antenna_mask,
+            num_tx_antennas=self.num_tx_antennas,
+            num_spatial_streams=self.num_spatial_streams,
+            num_bf_ltf=self.num_bf_ltf,
+            training_sequence_id=self.training_sequence_id,
+            training_seed=self.training_seed,
+            center_frequency_hz=self.center_frequency_hz,
+            sample_rate_hz=self.sample_rate_hz,
+            bandwidth_hz=self.bandwidth_hz,
+            tx_gain_db_x100=self.tx_gain_db_x100,
+            tx_channel=self.tx_channel,
+            tx_antenna_id=self.tx_antenna_id,
+            frame_period_us=int(round(self.period_ms * 1000.0)),
+            # v1 does not claim a valid TX timestamp until it is sourced from UHD.
+            tx_timestamp_ns=0,
+            scheduled_tx_time_ns=0,
+            flags=0x02,
+        )
+        waveform, bf_sig, packed_data = build_bf_like_waveform(
+            bf_data,
+            num_bf_ltf=self.num_bf_ltf,
+            training_sequence_id=self.training_sequence_id,
+            profile_id=self.profile_id,
+            guard_samples=self.guard_samples,
+        )
+        peak = float(np.max(np.abs(waveform))) if waveform.size else 0.0
+        if peak <= 0.0:
+            raise RuntimeError("Generated BF-like waveform has no energy")
+        waveform = (waveform * (self.amplitude / peak)).astype(np.complex64)
+        return BuiltPacket(
+            waveform=waveform,
+            mpdu=packed_data,
+            metadata={
+                "packet_type": "bf_like",
+                "profile_id": self.profile_id,
+                "packet_counter": packet_index,
+                "burst_id": packet_index // self.burst_size,
+                "sounding_index": packet_index % self.burst_size,
+                "bf_sig_hex": bf_sig.hex(),
+                "bf_data_header_crc32": int.from_bytes(packed_data[100:104], "little"),
+                "bf_data_fcs32": int.from_bytes(packed_data[104:108], "little"),
+            },
+        )
 
     def describe(self) -> dict[str, Any]:
-        raise NotImplementedError
+        return {
+            "mode": self.mode_name,
+            "profile": (
+                GOLAY52_PROFILE_NAME
+                if self.profile_id == GOLAY52_PROFILE_ID
+                else BF_PROFILE_NAME
+            ),
+            "phy": "proprietary WiFi-like OFDM 20 MHz",
+            "rate": "BF-SIG/BF-DATA BPSK 1/2",
+            "period_ms": self.period_ms,
+            "experiment_id": self.experiment_id,
+            "session_id": self.session_id,
+            "transmitter_id": self.transmitter_id,
+            "receiver_group_id": self.receiver_group_id,
+            "beam_id": self.beam_id,
+            "codebook_id": self.codebook_id,
+            "antenna_mask": self.antenna_mask,
+            "training_sequence_id": self.training_sequence_id,
+            "training_seed": self.training_seed,
+            "guard_samples": self.guard_samples,
+            **describe_bf_layout(self.profile_id),
+        }
 
 
 def build_packet_builder(args: argparse.Namespace) -> PacketBuilder:
@@ -385,7 +554,32 @@ def build_packet_builder(args: argparse.Namespace) -> PacketBuilder:
             experiment_id=args.experiment_id,
         )
     if args.mode == "bf":
-        return BeamformingPacketBuilder()
+        return BeamformingPacketBuilder(
+            period_ms=args.period_ms,
+            amplitude=args.amplitude,
+            experiment_id=args.experiment_id,
+            session_id=args.session_id,
+            transmitter_id=args.transmitter_id,
+            receiver_group_id=args.receiver_group_id,
+            burst_size=args.burst_size,
+            beam_id=args.beam_id,
+            codebook_id=args.codebook_id,
+            antenna_mask=args.antenna_mask,
+            num_tx_antennas=args.num_tx_antennas,
+            num_rx_antennas_expected=args.num_rx_antennas_expected,
+            num_spatial_streams=args.num_spatial_streams,
+            num_bf_ltf=args.num_bf_ltf,
+            profile_id=args.bf_profile_id,
+            training_sequence_id=args.training_sequence_id,
+            training_seed=args.training_seed,
+            center_frequency_hz=args.freq,
+            sample_rate_hz=args.rate,
+            bandwidth_hz=args.bandwidth,
+            tx_gain_db=args.gain,
+            tx_channel=args.channel,
+            tx_antenna_id=args.tx_antenna_id,
+            guard_samples=args.guard_samples,
+        )
     raise ValueError(f"Unsupported mode: {args.mode}")
 
 
@@ -443,6 +637,83 @@ def send_waveform_at(
     return offset, zero_send_count
 
 
+def send_untimed_samples(
+    tx_streamer: Any,
+    samples: np.ndarray,
+    metadata: Any,
+    max_zero_sends: int = 50,
+) -> tuple[int, int]:
+    """Send samples while preserving one already-open continuous UHD burst."""
+    max_samps = tx_streamer.get_max_num_samps()
+    offset = 0
+    zero_send_count = 0
+    consecutive_zero_sends = 0
+
+    while offset < samples.size:
+        chunk = samples[offset : offset + max_samps]
+        sent = tx_streamer.send(chunk, metadata)
+        if sent == 0:
+            zero_send_count += 1
+            consecutive_zero_sends += 1
+            if consecutive_zero_sends > max_zero_sends:
+                raise RuntimeError(
+                    f"UHD TX send returned 0 more than {max_zero_sends} consecutive times."
+                )
+            time.sleep(0.001)
+            continue
+        if sent < 0:
+            raise RuntimeError(f"UHD TX send returned an invalid count: {sent}")
+        offset += sent
+        consecutive_zero_sends = 0
+        metadata.start_of_burst = False
+
+    return offset, zero_send_count
+
+
+def resample_for_hardware(
+    waveform: np.ndarray,
+    waveform_rate_hz: float,
+    hardware_rate_hz: float,
+) -> np.ndarray:
+    """Preserve waveform time scale when UHD cannot accept its native rate."""
+    if math.isclose(
+        waveform_rate_hz,
+        hardware_rate_hz,
+        rel_tol=0.0,
+        abs_tol=1.0,
+    ):
+        return waveform
+    ratio = Fraction(hardware_rate_hz / waveform_rate_hz).limit_denominator(
+        4096
+    )
+    represented_rate = waveform_rate_hz * ratio.numerator / ratio.denominator
+    if not math.isclose(
+        represented_rate,
+        hardware_rate_hz,
+        rel_tol=0.0,
+        abs_tol=1.0,
+    ):
+        raise RuntimeError(
+            "Hardware-rate ratio cannot be represented accurately: "
+            f"waveform={waveform_rate_hz}, hardware={hardware_rate_hz}"
+        )
+    try:
+        from scipy.signal import resample_poly
+    except ImportError as exc:
+        raise RuntimeError(
+            "scipy is required when --hardware-rate differs from --rate"
+        ) from exc
+    resampled = resample_poly(
+        waveform,
+        ratio.numerator,
+        ratio.denominator,
+    )
+    target_samples = int(
+        round(waveform.size * hardware_rate_hz / waveform_rate_hz)
+    )
+    return np.asarray(resampled[:target_samples], dtype=np.complex64)
+
+
 def poll_async_tx_events(tx_streamer: Any, timeout_s: float = 0.0) -> list[str]:
     """
     Drain UHD asynchronous TX metadata when supported by the installed UHD binding.
@@ -497,12 +768,37 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--bf", action="store_true", help="Alias for --mode bf.")
 
     p.add_argument("--serial", default="")
+    p.add_argument(
+        "--device-args",
+        default="",
+        help=(
+            "Raw UHD device arguments, for example addr=<n310-ip> "
+            "for an N310. Mutually exclusive with --serial."
+        ),
+    )
     p.add_argument("--freq", type=float, default=2.412e9)
     p.add_argument("--rate", type=float, default=DEFAULT_SAMPLE_RATE)
+    p.add_argument(
+        "--hardware-rate",
+        type=float,
+        default=None,
+        help=(
+            "UHD TX rate when the radio cannot accept the waveform's native "
+            "rate. Samples are rationally resampled before transmission."
+        ),
+    )
     p.add_argument("--gain", type=float, default=20.0)
     p.add_argument("--channel", type=int, default=0)
     p.add_argument("--antenna", default="TX/RX")
     p.add_argument("--bandwidth", type=float, default=20e6)
+    p.add_argument(
+        "--skip-bandwidth-setting",
+        action="store_true",
+        help=(
+            "Do not reconfigure the radio's analog bandwidth. Useful on "
+            "N310 when avoiding a redundant, slow RFIC recalibration."
+        ),
+    )
 
     p.add_argument("--ssid", default="SENSING_WIFI")
     p.add_argument("--bssid", type=validate_mac_address, default="02:11:22:33:44:55")
@@ -526,10 +822,73 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--transmitter-id", type=int, default=1)
     p.add_argument("--experiment-id", type=int, default=1)
 
+    p.add_argument("--period-ms", type=float, default=100.0)
+    p.add_argument("--session-id", type=int, default=1)
+    p.add_argument("--receiver-group-id", type=int, default=0)
+    p.add_argument("--burst-size", type=int, default=1)
+    p.add_argument("--beam-id", type=int, default=0)
+    p.add_argument("--codebook-id", type=int, default=0)
+    p.add_argument("--antenna-mask", type=lambda value: int(value, 0), default=1)
+    p.add_argument("--num-tx-antennas", type=int, default=1)
+    p.add_argument("--num-rx-antennas-expected", type=int, default=1)
+    p.add_argument("--num-spatial-streams", type=int, default=1)
+    p.add_argument("--num-bf-ltf", type=int, default=8)
+    p.add_argument(
+        "--bf-profile-id",
+        type=int,
+        choices=[BF_PROFILE_ID, GOLAY52_PROFILE_ID],
+        default=BF_PROFILE_ID,
+        help="1=LFSR legacy profile; 2=Golay-52 mapped over active subcarriers.",
+    )
+    p.add_argument(
+        "--training-sequence-id",
+        type=lambda value: int(value, 0),
+        default=1,
+    )
+    p.add_argument("--training-seed", type=int, default=1)
+    p.add_argument("--tx-antenna-id", type=int, default=0)
+    p.add_argument("--guard-samples", type=int, default=160)
+
     p.add_argument("--num-packets", "--num-beacons", dest="num_packets", type=int, default=5000)
     p.add_argument("--start-delay-sec", type=float, default=2.0)
     p.add_argument("--tx-lead-sec", type=float, default=0.020)
-    p.add_argument("--amplitude", type=float, default=0.55)
+    p.add_argument(
+        "--tx-strategy",
+        choices=["auto", "continuous", "streamed", "timed"],
+        default="auto",
+        help=(
+            "auto uses one continuous zero-padded burst for BF-like and "
+            "per-packet timed bursts for beacons; streamed keeps one UHD "
+            "burst open and sends one zero-padded period at a time"
+        ),
+    )
+    p.add_argument(
+        "--stream-batch-packets",
+        type=int,
+        default=20,
+        help="Periods grouped into each host buffer for --tx-strategy streamed.",
+    )
+    p.add_argument(
+        "--stream-prefetch-batches",
+        type=int,
+        default=3,
+        help=(
+            "Number of streamed buffers prepared ahead of the UHD sender. "
+            "Prefetching prevents gaps while the next packet batch is built."
+        ),
+    )
+    p.add_argument(
+        "--stream-leading-guard-ms",
+        type=float,
+        default=1.0,
+        help="Zero guard before every packet in streamed mode.",
+    )
+    p.add_argument(
+        "--amplitude",
+        type=float,
+        default=None,
+        help="Digital peak target (default: 0.68 for BF-like, 0.55 for beacon).",
+    )
 
     p.add_argument("--dry-run", action="store_true")
     p.add_argument(
@@ -548,33 +907,50 @@ def make_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = make_parser()
     args = parser.parse_args()
+    if args.serial and args.device_args:
+        parser.error("Use either --serial or --device-args, not both.")
     args.mode = resolve_mode(args)
+    if args.amplitude is None:
+        args.amplitude = 0.68 if args.mode == "bf" else 0.55
+    tx_strategy = args.tx_strategy
+    if tx_strategy == "auto":
+        tx_strategy = "continuous" if args.mode == "bf" else "timed"
 
     if abs(args.rate - SAMPLE_RATE) > 1.0:
         raise SystemExit(
             f"This implementation requires {SAMPLE_RATE:.0f} samples/s."
         )
+    if args.hardware_rate is not None and args.hardware_rate <= 0:
+        raise SystemExit("--hardware-rate must be > 0.")
+    hardware_rate = args.hardware_rate or args.rate
     if args.tx_lead_sec <= 0:
         raise SystemExit("--tx-lead-sec must be > 0.")
     if args.start_delay_sec <= args.tx_lead_sec:
         raise SystemExit("--start-delay-sec should exceed --tx-lead-sec.")
     if args.num_packets <= 0:
         raise SystemExit("--num-packets must be > 0.")
-    if len(args.vendor_magic.encode("ascii")) > 8:
+    if args.stream_batch_packets <= 0:
+        raise SystemExit("--stream-batch-packets must be > 0.")
+    if args.stream_prefetch_batches <= 0:
+        raise SystemExit("--stream-prefetch-batches must be > 0.")
+    if args.stream_leading_guard_ms < 0:
+        raise SystemExit("--stream-leading-guard-ms cannot be negative.")
+    if args.mode == "beacon" and len(args.vendor_magic.encode("ascii")) > 8:
         raise SystemExit("--vendor-magic must contain at most 8 ASCII bytes.")
 
-    validate_rf_channel_consistency(args.freq, args.wifi_channel)
+    if args.mode == "beacon":
+        validate_rf_channel_consistency(args.freq, args.wifi_channel)
 
     builder = build_packet_builder(args)
     first = builder.build(0)
 
     period_s = builder.nominal_period_s
-    if not math.isclose(
-        period_s,
-        args.beacon_interval_tu * TU_SECONDS,
-        rel_tol=0.0,
-        abs_tol=1e-15,
-    ):
+    configured_period_s = (
+        args.beacon_interval_tu * TU_SECONDS
+        if args.mode == "beacon"
+        else args.period_ms * 1e-3
+    )
+    if not math.isclose(period_s, configured_period_s, rel_tol=0.0, abs_tol=1e-15):
         raise RuntimeError("Internal packet period inconsistency.")
 
     save_path = Path(args.save_first_npz)
@@ -589,16 +965,18 @@ def main() -> None:
 
     description = builder.describe()
 
-    print("WiFi USRP TX configuration")
+    print(f"{args.mode.upper()} USRP TX configuration")
     for key, value in description.items():
         print(f"  {key}: {value}")
     print(f"  RF frequency: {args.freq / 1e6:.3f} MHz")
     print(f"  sample rate: {args.rate / 1e6:.3f} Msps")
+    print(f"  UHD hardware rate: {hardware_rate / 1e6:.3f} Msps")
     print(f"  TX gain: {args.gain:.1f} dB")
+    print(f"  TX strategy: {tx_strategy}")
     print(f"  amplitude peak target: {args.amplitude:.3f}")
     print(f"  first waveform samples: {first.waveform.size}")
     print(f"  first waveform duration: {first.waveform.size / args.rate * 1e6:.3f} us")
-    print(f"  first MPDU bytes: {len(first.mpdu)}")
+    print(f"  first control payload bytes: {len(first.mpdu)}")
     print(f"  first packet NPZ: {save_path}")
 
     base_state: dict[str, Any] = {
@@ -609,12 +987,25 @@ def main() -> None:
         "error": None,
         "freq_hz": args.freq,
         "sample_rate_hz": args.rate,
+        "hardware_rate_hz": hardware_rate,
         "gain_db": args.gain,
+        "device_args": (
+            args.device_args
+            if args.device_args
+            else f"serial={args.serial}"
+            if args.serial
+            else ""
+        ),
         "radio_channel": args.channel,
         "antenna": args.antenna,
         "bandwidth_hz": args.bandwidth,
+        "bandwidth_setting_skipped": args.skip_bandwidth_setting,
         "period_s": period_s,
         "period_ms": period_s * 1e3,
+        "tx_strategy": tx_strategy,
+        "stream_batch_packets": args.stream_batch_packets,
+        "stream_prefetch_batches": args.stream_prefetch_batches,
+        "stream_leading_guard_ms": args.stream_leading_guard_ms,
         "num_packets_requested": args.num_packets,
         "packet_builder": description,
         "ppdu_samples": int(first.waveform.size),
@@ -638,14 +1029,20 @@ def main() -> None:
             "Python package 'uhd' is unavailable. Activate the UHD virtual environment."
         )
 
-    device_args = f"serial={args.serial}" if args.serial else ""
+    device_args = (
+        args.device_args
+        if args.device_args
+        else f"serial={args.serial}"
+        if args.serial
+        else ""
+    )
     usrp = uhd.usrp.MultiUSRP(device_args)
 
-    usrp.set_tx_rate(args.rate, args.channel)
+    usrp.set_tx_rate(hardware_rate, args.channel)
     usrp.set_tx_freq(uhd.types.TuneRequest(args.freq), args.channel)
     usrp.set_tx_gain(args.gain, args.channel)
 
-    if hasattr(usrp, "set_tx_bandwidth"):
+    if hasattr(usrp, "set_tx_bandwidth") and not args.skip_bandwidth_setting:
         usrp.set_tx_bandwidth(args.bandwidth, args.channel)
 
     if args.antenna:
@@ -656,8 +1053,11 @@ def main() -> None:
     actual_gain = float(usrp.get_tx_gain(args.channel))
     actual_antenna = str(usrp.get_tx_antenna(args.channel))
 
-    if abs(actual_rate - args.rate) > 1.0:
-        raise RuntimeError(f"Actual TX rate differs: requested={args.rate}, actual={actual_rate}.")
+    if abs(actual_rate - hardware_rate) > 1.0:
+        raise RuntimeError(
+            "Actual TX rate differs: "
+            f"requested={hardware_rate}, actual={actual_rate}."
+        )
     if abs(actual_freq - args.freq) > 1e3:
         raise RuntimeError(f"Actual TX frequency differs: requested={args.freq}, actual={actual_freq}.")
 
@@ -677,7 +1077,10 @@ def main() -> None:
     start_time = usrp.get_time_now().get_real_secs() + args.start_delay_sec
 
     print(f"USRP time now: {usrp.get_time_now().get_real_secs():.6f} s")
-    print(f"First packet scheduled at: {start_time:.6f} s")
+    if tx_strategy == "timed":
+        print(f"First packet scheduled at: {start_time:.6f} s")
+    else:
+        print(f"Continuous burst starts after: {args.start_delay_sec:.3f} s")
     print("Transmitting; press Ctrl+C to stop.")
 
     sent_packets = 0
@@ -685,53 +1088,85 @@ def main() -> None:
     total_zero_sends = 0
     async_event_counts: dict[str, int] = {}
     last_error: str | None = None
+    continuous_metadata: Any | None = None
 
     try:
-        for packet_index in range(args.num_packets):
-            tx_time = start_time + packet_index * period_s
-            built = builder.build(packet_index)
-
-            before_send = wait_until_usrp_time(usrp, tx_time, args.tx_lead_sec)
-            late_by_s = before_send - tx_time
-            if late_by_s > 0:
-                print(
-                    f"WARNING packet={packet_index} late by {late_by_s * 1e3:.3f} ms",
-                    file=sys.stderr,
-                )
-
-            sent, zero_sends = send_waveform_at(
-                tx_streamer=tx_streamer,
-                waveform=built.waveform,
-                tx_time=tx_time,
+        if tx_strategy == "continuous":
+            period_samples = int(round(period_s * hardware_rate))
+            first_hardware_waveform = resample_for_hardware(
+                first.waveform,
+                args.rate,
+                hardware_rate,
             )
-
-            sent_packets += 1
-            total_sent_samples += sent
-            total_zero_sends += zero_sends
-
-            async_events = poll_async_tx_events(tx_streamer, timeout_s=0.0)
-            for event in async_events:
-                async_event_counts[event] = async_event_counts.get(event, 0) + 1
-
-            now = usrp.get_time_now().get_real_secs()
-
-            if args.progress_every > 0 and packet_index % args.progress_every == 0:
-                print(
-                    f"packet={packet_index} "
-                    f"scheduled={tx_time:.6f} "
-                    f"usrp_now={now:.6f} "
-                    f"sent={sent} "
-                    f"zero_sends={zero_sends} "
-                    f"async={async_events or 'none'}"
+            if first_hardware_waveform.size > period_samples:
+                raise RuntimeError(
+                    f"Packet has {first_hardware_waveform.size} samples but the period "
+                    f"contains only {period_samples}."
                 )
+            total_period_samples = period_samples * args.num_packets
+            print(
+                f"Building continuous buffer: {total_period_samples} samples "
+                f"({total_period_samples * np.dtype(np.complex64).itemsize / 1e9:.3f} GB)"
+            )
+            tx_buffer = np.zeros(total_period_samples, dtype=np.complex64)
+            last_built = first
+            for packet_index in range(args.num_packets):
+                built = first if packet_index == 0 else builder.build(packet_index)
+                hardware_waveform = (
+                    first_hardware_waveform
+                    if packet_index == 0
+                    else resample_for_hardware(
+                        built.waveform,
+                        args.rate,
+                        hardware_rate,
+                    )
+                )
+                start = packet_index * period_samples
+                tx_buffer[start : start + hardware_waveform.size] = (
+                    hardware_waveform
+                )
+                last_built = built
+                if args.progress_every > 0 and packet_index % args.progress_every == 0:
+                    print(f"prepared packet={packet_index}/{args.num_packets}")
 
+            continuous_metadata = uhd.types.TXMetadata()
+            continuous_metadata.has_time_spec = False
+            continuous_metadata.start_of_burst = True
+            continuous_metadata.end_of_burst = False
+            time.sleep(args.start_delay_sec)
             state = dict(base_state)
             state.update(
                 timestamp_utc=utc_now_iso(),
                 status="transmitting",
-                last_packet_index=packet_index,
-                last_packet_metadata=built.metadata,
-                last_scheduled_usrp_time=tx_time,
+                last_packet_index=None,
+                last_packet_metadata=first.metadata,
+                last_scheduled_usrp_time=None,
+                usrp_time_now=usrp.get_time_now().get_real_secs(),
+                last_sent_samples=0,
+                total_sent_samples=0,
+                total_zero_sends=0,
+                sent_packets=0,
+                async_event_counts=async_event_counts,
+                last_error=None,
+            )
+            atomic_write_json(args.local_json, state)
+
+            sent, zero_sends = send_untimed_samples(
+                tx_streamer,
+                tx_buffer,
+                continuous_metadata,
+            )
+            sent_packets = args.num_packets
+            total_sent_samples = sent
+            total_zero_sends = zero_sends
+            now = usrp.get_time_now().get_real_secs()
+            state = dict(base_state)
+            state.update(
+                timestamp_utc=utc_now_iso(),
+                status="transmitting",
+                last_packet_index=args.num_packets - 1,
+                last_packet_metadata=last_built.metadata,
+                last_scheduled_usrp_time=None,
                 usrp_time_now=now,
                 last_sent_samples=sent,
                 total_sent_samples=total_sent_samples,
@@ -741,6 +1176,224 @@ def main() -> None:
                 last_error=None,
             )
             atomic_write_json(args.local_json, state)
+        elif tx_strategy == "streamed":
+            period_samples = int(round(period_s * hardware_rate))
+            leading_guard_samples = int(
+                round(args.stream_leading_guard_ms * 1e-3 * hardware_rate)
+            )
+            if leading_guard_samples >= period_samples:
+                raise RuntimeError(
+                    "Stream leading guard must be shorter than one period."
+                )
+            continuous_metadata = uhd.types.TXMetadata()
+            continuous_metadata.has_time_spec = False
+            continuous_metadata.start_of_burst = True
+            continuous_metadata.end_of_burst = False
+            batch_queue: queue.Queue[Any] = queue.Queue(
+                maxsize=args.stream_prefetch_batches
+            )
+
+            def produce_stream_batches() -> None:
+                try:
+                    for batch_start in range(
+                        0,
+                        args.num_packets,
+                        args.stream_batch_packets,
+                    ):
+                        batch_count = min(
+                            args.stream_batch_packets,
+                            args.num_packets - batch_start,
+                        )
+                        batch_buffer = np.zeros(
+                            batch_count * period_samples,
+                            dtype=np.complex64,
+                        )
+                        batch_last = first
+                        for batch_offset in range(batch_count):
+                            packet_index = batch_start + batch_offset
+                            built = (
+                                first
+                                if packet_index == 0
+                                else builder.build(packet_index)
+                            )
+                            hardware_waveform = resample_for_hardware(
+                                built.waveform,
+                                args.rate,
+                                hardware_rate,
+                            )
+                            if (
+                                leading_guard_samples + hardware_waveform.size
+                                > period_samples
+                            ):
+                                raise RuntimeError(
+                                    "Packet plus stream leading guard exceeds "
+                                    "one period."
+                                )
+                            start = (
+                                batch_offset * period_samples
+                                + leading_guard_samples
+                            )
+                            batch_buffer[
+                                start : start + hardware_waveform.size
+                            ] = hardware_waveform
+                            batch_last = built
+                        batch_queue.put(
+                            (
+                                batch_start,
+                                batch_count,
+                                batch_buffer,
+                                batch_last,
+                            )
+                        )
+                except BaseException as error:
+                    batch_queue.put(error)
+                finally:
+                    batch_queue.put(None)
+
+            producer_thread = threading.Thread(
+                target=produce_stream_batches,
+                name="wifi-stream-prefetch",
+                daemon=True,
+            )
+            producer_thread.start()
+
+            # Allow the producer to fill its bounded queue before RF starts.
+            first_item = batch_queue.get()
+            if isinstance(first_item, BaseException):
+                raise first_item
+            if first_item is None:
+                raise RuntimeError("Stream producer returned no batches.")
+            time.sleep(args.start_delay_sec)
+            last_built = first
+            item: Any = first_item
+            batch_reports: list[tuple[int, int, int, int]] = []
+            while item is not None:
+                if isinstance(item, BaseException):
+                    raise item
+                batch_start, batch_count, batch_buffer, batch_last = item
+                sent, zero_sends = send_untimed_samples(
+                    tx_streamer,
+                    batch_buffer,
+                    continuous_metadata,
+                )
+                sent_packets += batch_count
+                total_sent_samples += sent
+                total_zero_sends += zero_sends
+                last_built = batch_last
+                batch_reports.append(
+                    (batch_start, batch_count, sent, zero_sends)
+                )
+
+                # Do no logging, JSON writes or waveform construction here:
+                # the next UHD send must begin immediately to keep RF
+                # continuous. The producer has already prepared this item.
+                item = batch_queue.get()
+
+            producer_thread.join(timeout=5.0)
+            if producer_thread.is_alive():
+                raise RuntimeError("Stream producer did not terminate.")
+
+            async_events = poll_async_tx_events(
+                tx_streamer,
+                timeout_s=0.1,
+            )
+            async_events.extend(
+                poll_async_tx_events(
+                    tx_streamer,
+                    timeout_s=0.0,
+                )
+            )
+            for event in async_events:
+                async_event_counts[event] = (
+                    async_event_counts.get(event, 0) + 1
+                )
+            now = usrp.get_time_now().get_real_secs()
+            if args.progress_every > 0:
+                print(
+                    f"streamed batches={len(batch_reports)} "
+                    f"packets={sent_packets}/{args.num_packets} "
+                    f"usrp_now={now:.6f} "
+                    f"zero_sends={total_zero_sends} "
+                    f"async={async_events or 'none'}"
+                )
+            state = dict(base_state)
+            state.update(
+                timestamp_utc=utc_now_iso(),
+                status="transmitting",
+                last_packet_index=sent_packets - 1,
+                last_packet_metadata=last_built.metadata,
+                last_scheduled_usrp_time=None,
+                usrp_time_now=now,
+                last_sent_samples=(
+                    batch_reports[-1][2] if batch_reports else 0
+                ),
+                total_sent_samples=total_sent_samples,
+                total_zero_sends=total_zero_sends,
+                sent_packets=sent_packets,
+                async_event_counts=async_event_counts,
+                last_error=None,
+            )
+            atomic_write_json(args.local_json, state)
+        else:
+            for packet_index in range(args.num_packets):
+                tx_time = start_time + packet_index * period_s
+                built = builder.build(packet_index)
+                hardware_waveform = resample_for_hardware(
+                    built.waveform,
+                    args.rate,
+                    hardware_rate,
+                )
+
+                before_send = wait_until_usrp_time(usrp, tx_time, args.tx_lead_sec)
+                late_by_s = before_send - tx_time
+                if late_by_s > 0:
+                    print(
+                        f"WARNING packet={packet_index} late by {late_by_s * 1e3:.3f} ms",
+                        file=sys.stderr,
+                    )
+
+                sent, zero_sends = send_waveform_at(
+                    tx_streamer=tx_streamer,
+                    waveform=hardware_waveform,
+                    tx_time=tx_time,
+                )
+
+                sent_packets += 1
+                total_sent_samples += sent
+                total_zero_sends += zero_sends
+
+                async_events = poll_async_tx_events(tx_streamer, timeout_s=0.0)
+                for event in async_events:
+                    async_event_counts[event] = async_event_counts.get(event, 0) + 1
+
+                now = usrp.get_time_now().get_real_secs()
+
+                if args.progress_every > 0 and packet_index % args.progress_every == 0:
+                    print(
+                        f"packet={packet_index} "
+                        f"scheduled={tx_time:.6f} "
+                        f"usrp_now={now:.6f} "
+                        f"sent={sent} "
+                        f"zero_sends={zero_sends} "
+                        f"async={async_events or 'none'}"
+                    )
+
+                state = dict(base_state)
+                state.update(
+                    timestamp_utc=utc_now_iso(),
+                    status="transmitting",
+                    last_packet_index=packet_index,
+                    last_packet_metadata=built.metadata,
+                    last_scheduled_usrp_time=tx_time,
+                    usrp_time_now=now,
+                    last_sent_samples=sent,
+                    total_sent_samples=total_sent_samples,
+                    total_zero_sends=total_zero_sends,
+                    sent_packets=sent_packets,
+                    async_event_counts=async_event_counts,
+                    last_error=None,
+                )
+                atomic_write_json(args.local_json, state)
 
     except KeyboardInterrupt:
         print("\nInterrupted by user.")
@@ -763,6 +1416,14 @@ def main() -> None:
         raise
 
     finally:
+        if continuous_metadata is not None:
+            end_metadata = uhd.types.TXMetadata()
+            end_metadata.has_time_spec = False
+            end_metadata.start_of_burst = False
+            end_metadata.end_of_burst = True
+            tx_streamer.send(np.zeros((1, 0), dtype=np.complex64), end_metadata)
+            for event in poll_async_tx_events(tx_streamer, timeout_s=0.1):
+                async_event_counts[event] = async_event_counts.get(event, 0) + 1
         state = dict(base_state)
         state.update(
             timestamp_utc=utc_now_iso(),

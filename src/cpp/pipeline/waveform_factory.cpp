@@ -1,6 +1,7 @@
 #include "pipeline/waveform_factory.hpp"
 
 #include "io/cf32_reader.hpp"
+#include "waveforms/bf_like/bf_like_processor.hpp"
 #include "waveforms/wifi_nonht/wifi_nonht_processor.hpp"
 
 #include <array>
@@ -364,13 +365,110 @@ create_waveform_processor(
     }
 
     if (
-        waveform_name == "beamforming"
+        waveform_name == "bf_like"
+        || waveform_name == "beamforming"
         || waveform_name
             == "beamforming_training"
     ) {
-        throw std::runtime_error(
-            "El procesador beamforming todavía "
-            "no está implementado"
+        bf_like::BfLikeProcessorConfig bf_config;
+        bf_config.profile_id = config.value(
+            "profile_id", static_cast<std::uint16_t>(1U)
+        );
+        bf_config.detector.sample_rate_hz = sample_rate_hz;
+        if (config.contains("detector")) {
+            const auto& detector = config.at("detector");
+            bf_config.detector.lag_samples = detector.value(
+                "lag_samples", std::size_t{16U}
+            );
+            bf_config.detector.correlation_window = detector.value(
+                "correlation_window", std::size_t{64U}
+            );
+            bf_config.detector.metric_threshold = detector.value(
+                "metric_threshold", 0.70F
+            );
+            bf_config.detector.minimum_plateau = detector.value(
+                "minimum_plateau", std::size_t{32U}
+            );
+            bf_config.detector.minimum_power = detector.value(
+                "minimum_power", 1.0e-7F
+            );
+            bf_config.detector.minimum_packet_spacing = detector.value(
+                "minimum_packet_spacing", std::size_t{2000U}
+            );
+        }
+        bf_config.synchronizer.sample_rate_hz = sample_rate_hz;
+        if (config.contains("synchronizer")) {
+            const auto& synchronizer = config.at("synchronizer");
+            bf_config.synchronizer.search_before = synchronizer.value(
+                "search_before", std::size_t{256U}
+            );
+            bf_config.synchronizer.search_after = synchronizer.value(
+                "search_after", std::size_t{640U}
+            );
+            bf_config.synchronizer.minimum_preamble_metric = synchronizer.value(
+                "minimum_preamble_metric", 0.55F
+            );
+            bf_config.synchronizer.maximum_absolute_coarse_cfo_hz =
+                synchronizer.value("maximum_absolute_cfo_hz", 200000.0F);
+        }
+        bf_config.preamble_reference = io::read_cf32_file(
+            config.at("preamble_reference").get<std::string>()
+        );
+        bf_config.lltf_frequency_reference = io::read_cf32_file(
+            config.at("lltf_frequency_reference").get<std::string>()
+        );
+        if (config.contains("data_decoder")) {
+            const auto& decoder = config.at("data_decoder");
+            const unsigned int seed = decoder.value("scrambler_seed", 0x5DU);
+            if (seed == 0U || seed > 0x7FU) {
+                throw std::invalid_argument(
+                    "scrambler_seed debe estar entre 1 y 127"
+                );
+            }
+            bf_config.data_decoder.scrambler_seed =
+                static_cast<std::uint8_t>(seed);
+            bf_config.data_decoder.require_zero_service = decoder.value(
+                "require_zero_service", true
+            );
+            bf_config.data_decoder.require_zero_encoded_tail = decoder.value(
+                "require_zero_encoded_tail", true
+            );
+        }
+        bf_config.duplicate_tolerance_samples = config.value(
+            "duplicate_tolerance_samples", std::uint64_t{512U}
+        );
+        bf_config.include_bf_data = config.value("include_bf_data", false);
+        if (config.contains("filters")) {
+            const auto& filters = config.at("filters");
+            if (filters.contains("experiment_id")) {
+                const auto value = filters.at("experiment_id").get<std::uint64_t>();
+                if (value > 0xFFFFFFFFULL) {
+                    throw std::invalid_argument("experiment_id fuera de rango");
+                }
+                bf_config.filters.require_experiment_id = true;
+                bf_config.filters.experiment_id = static_cast<std::uint32_t>(value);
+            }
+            if (filters.contains("transmitter_id")) {
+                const auto value = filters.at("transmitter_id").get<unsigned int>();
+                if (value > 0xFFFFU) {
+                    throw std::invalid_argument("transmitter_id fuera de rango");
+                }
+                bf_config.filters.require_transmitter_id = true;
+                bf_config.filters.transmitter_id = static_cast<std::uint16_t>(value);
+            }
+            if (filters.contains("receiver_group_id")) {
+                const auto value =
+                    filters.at("receiver_group_id").get<unsigned int>();
+                if (value > 0xFFFFU) {
+                    throw std::invalid_argument("receiver_group_id fuera de rango");
+                }
+                bf_config.filters.require_receiver_group_id = true;
+                bf_config.filters.receiver_group_id =
+                    static_cast<std::uint16_t>(value);
+            }
+        }
+        return std::make_unique<bf_like::BfLikeProcessor>(
+            std::move(bf_config), sample_rate_hz
         );
     }
 

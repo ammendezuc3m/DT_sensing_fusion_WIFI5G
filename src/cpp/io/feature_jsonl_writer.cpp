@@ -54,6 +54,23 @@ void FeatureJsonlWriter::write(
     object["experiment_id"] =
         frame.experiment_id;
 
+    if (!frame.schema.empty()) {
+        object["schema"] = frame.schema;
+        object["waveform_type_name"] = frame.waveform_type_name;
+        object["profile_name"] = frame.profile_name;
+        object["session_id"] = frame.session_id;
+        object["receiver_group_id"] = frame.receiver_group_id;
+        object["tx_timestamp_ns"] = frame.tx_timestamp_ns;
+        object["scheduled_tx_time_ns"] = frame.scheduled_tx_time_ns;
+        object["feature_name"] = frame.feature_name;
+        object["feature_dtype"] = frame.feature_dtype;
+        object["feature_shape"] = frame.feature_shape;
+        object["feature_flatten_order"] = frame.feature_flatten_order;
+        object["feature_count"] = frame.complex_features.size();
+        object["valid"] = frame.valid;
+        object["error"] = frame.error;
+    }
+
     object["packet_counter"] =
         frame.packet_counter;
 

@@ -44,6 +44,9 @@ add_library(
     waveforms/wifi_nonht/wifi_fcs.cpp
     waveforms/wifi_nonht/beacon_parser.cpp
     waveforms/wifi_nonht/wifi_nonht_processor.cpp
+    waveforms/bf_like/bf_like_parser.cpp
+    waveforms/bf_like/bf_ltf_extractor.cpp
+    waveforms/bf_like/bf_like_processor.cpp
 )
 
 target_include_directories(
@@ -73,6 +76,35 @@ if(ENABLE_STRICT_WARNINGS)
         -Wsign-conversion
         -Wshadow
     )
+endif()
+
+include(CTest)
+
+if(BUILD_TESTING)
+    add_executable(
+        test_bf_like_parser
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/bf_like/cpp/test_bf_like_parser.cpp
+        waveforms/bf_like/bf_like_parser.cpp
+        waveforms/wifi_nonht/wifi_fcs.cpp
+    )
+    target_include_directories(
+        test_bf_like_parser
+        PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}
+    )
+    if(ENABLE_STRICT_WARNINGS)
+        target_compile_options(
+            test_bf_like_parser
+            PRIVATE
+            -Wall
+            -Wextra
+            -Wpedantic
+            -Wconversion
+            -Wsign-conversion
+            -Wshadow
+        )
+    endif()
+    add_test(NAME bf_like_parser COMMAND test_bf_like_parser)
 endif()
 
 add_executable(
