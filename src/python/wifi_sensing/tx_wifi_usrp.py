@@ -670,6 +670,18 @@ def send_untimed_samples(
     return offset, zero_send_count
 
 
+def end_untimed_burst(tx_streamer: Any) -> None:
+    """Close an already-open untimed UHD TX burst immediately."""
+    metadata = uhd.types.TXMetadata()
+    metadata.has_time_spec = False
+    metadata.start_of_burst = False
+    metadata.end_of_burst = True
+    tx_streamer.send(
+        np.zeros((1, 0), dtype=np.complex64),
+        metadata,
+    )
+
+
 def resample_for_hardware(
     waveform: np.ndarray,
     waveform_rate_hz: float,
@@ -1089,6 +1101,7 @@ def main() -> None:
     async_event_counts: dict[str, int] = {}
     last_error: str | None = None
     continuous_metadata: Any | None = None
+    continuous_burst_closed = False
 
     try:
         if tx_strategy == "continuous":
@@ -1293,6 +1306,12 @@ def main() -> None:
             if producer_thread.is_alive():
                 raise RuntimeError("Stream producer did not terminate.")
 
+            # Close the continuous UHD burst immediately after the final
+            # streamed batch. Waiting for async metadata while the burst
+            # remains open can make the N310 report a terminal underflow.
+            end_untimed_burst(tx_streamer)
+            continuous_burst_closed = True
+
             async_events = poll_async_tx_events(
                 tx_streamer,
                 timeout_s=0.1,
@@ -1416,12 +1435,9 @@ def main() -> None:
         raise
 
     finally:
-        if continuous_metadata is not None:
-            end_metadata = uhd.types.TXMetadata()
-            end_metadata.has_time_spec = False
-            end_metadata.start_of_burst = False
-            end_metadata.end_of_burst = True
-            tx_streamer.send(np.zeros((1, 0), dtype=np.complex64), end_metadata)
+        if continuous_metadata is not None and not continuous_burst_closed:
+            end_untimed_burst(tx_streamer)
+            continuous_burst_closed = True
             for event in poll_async_tx_events(tx_streamer, timeout_s=0.1):
                 async_event_counts[event] = async_event_counts.get(event, 0) + 1
         state = dict(base_state)
