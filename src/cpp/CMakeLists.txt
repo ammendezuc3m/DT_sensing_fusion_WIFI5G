@@ -47,6 +47,7 @@ add_library(
     waveforms/bf_like/bf_like_parser.cpp
     waveforms/bf_like/bf_ltf_extractor.cpp
     waveforms/bf_like/bf_like_processor.cpp
+    waveforms/he_ndp_like/he_ndp_like_processor.cpp
 )
 
 target_include_directories(
@@ -200,5 +201,24 @@ if(ENABLE_STRICT_WARNINGS)
         -Wconversion
         -Wsign-conversion
         -Wshadow
+    )
+endif()
+
+if(BUILD_TESTING)
+    add_test(
+        NAME he_ndp_like_offline
+        COMMAND offline_waveform_pipeline
+            --config configs/pipelines/he_ndp_like_40mhz_offline.json
+    )
+    add_test(
+        NAME he_ndp_like_n310_rate_roundtrip
+        COMMAND offline_waveform_pipeline
+            --config configs/pipelines/he_ndp_like_40mhz_n310_roundtrip_offline.json
+    )
+    set_tests_properties(
+        he_ndp_like_offline
+        he_ndp_like_n310_rate_roundtrip
+        PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../.."
     )
 endif()

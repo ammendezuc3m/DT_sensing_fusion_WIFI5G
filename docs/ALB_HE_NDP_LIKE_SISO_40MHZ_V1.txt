@@ -1,0 +1,303 @@
+ALB HE NDP-LIKE SISO 40 MHz V1
+==============================
+
+Estado: implementado y probado offline y sobre RF real
+TX: N310 del nodo transmisor, RF0 TX/RX; identidad en inventario local
+RX: B210 del nodo receptor, canal 0 RX2; identidad en inventario local
+Frecuencia de las pruebas: 2462 MHz
+
+
+1. QUE ES Y QUE NO ES
+---------------------
+
+Esta trama aproxima la parte física que interesa de un HE Ranging NDP usado
+como referencia por 802.11bf: preámbulo legacy, señalización HE, HE-STF y ocho
+HE-LTF de 40 MHz. Su objetivo es obtener ocho estimaciones complejas del canal
+por paquete para sensing.
+
+No es un NDP IEEE 802.11 estricto. Un NDP estricto termina después de sus
+training fields y no contiene DATA. Aquí se añaden cuatro símbolos OFDM
+propietarios denominados ALB-DATA para reconocer inequívocamente nuestras
+tramas y recuperar experiment_id, session_id y packet_counter. Tampoco se
+implementan negociación 802.11bf, NDPA, Trigger, feedback ni MAC completo.
+
+El perfil Golay-52 anterior no se modifica. Este perfil es independiente y no
+usa Golay ni TRN de DMG/EDMG.
+
+
+2. ESTRUCTURA EXACTA EN EL AIRE
+-------------------------------
+
+Campo                  Muestras a 40 Msps       Duración
+L-STF                          320                  8 us
+L-LTF                          320                  8 us
+L-SIG                          160                  4 us
+RL-SIG                         160                  4 us
+HE-SIG-A                       320                  8 us
+HE-STF                         160                  4 us
+HE-LTF[0..7]                  2560                 64 us
+ALB-DATA, 4 símbolos          1280                 32 us
+Packet Extension               160                  4 us
+                              ----                ------
+Total                         5440                136 us
+
+La forma de onda se construye a 40,000 Msps. El N310 probado no admite esa
+tasa exacta con su reloj maestro validado de 122,88 MHz; por ello el TX la
+remuestrea 128/125 y transmite a 40,960 Msps. La duración y la numerología
+física de 40 MHz no cambian. El B210 recibe a 40,000 Msps.
+
+
+3. FUNCION DE LOS CAMPOS
+------------------------
+
+L-STF
+  Permite detección de energía periódica, AGC y sincronización gruesa.
+
+L-LTF
+  Sus dos símbolos repetidos permiten localizar el paquete de forma robusta
+  frente a multitrayecto y estimar el CFO grueso. El receptor usa la
+  repetición para aceptar el candidato y la referencia conocida únicamente
+  para afinar el instante inicial.
+
+L-SIG y RL-SIG
+  Mantienen la estructura previa a HE y anuncian una duración coherente. Son
+  generados como OFDM legacy BPSK 1/2.
+
+HE-SIG-A
+  Dos símbolos de señalización HE-like para 40 MHz, un stream y HE-LTF 2x.
+  La implementación es determinista, pero el perfil completo no pretende ser
+  interoperable con una tarjeta WiFi comercial.
+
+HE-STF
+  Campo corto de entrenamiento antes de los HE-LTF.
+
+HE-LTF[0..7]
+  Ocho símbolos de 8 us. Cada símbolo contiene 242 tonos conocidos del tone
+  plan 2x HE-LTF de 40 MHz. En SISO no se aplica steering de beamforming. Para
+  cada repetición m y tono k el receptor calcula:
+
+      H[m,k] = Y[m,k] / X[m,k]
+
+  La salida por paquete tiene shape [8,242] y dtype complex64; son 1936
+  complejos, es decir, 15488 bytes por paquete en el fichero CF32.
+
+ALB-DATA
+  Cuatro símbolos BPSK propietarios. Transportan dos copias con diversidad
+  frecuencial del mismo codeword BCC rate 1/2. El receptor combina ambas y,
+  si una está dañada, intenta cada copia de forma independiente. Prueba las
+  ambigüedades de fase BPSK y solo acepta el paquete si pasa CRC32.
+
+Packet Extension
+  4 us de ceros al final de la trama.
+
+
+4. CABECERA PROPIETARIA ALB-DATA: 27 BYTES
+-------------------------------------------
+
+Offset   Tamaño   Tipo LE    Campo
+0        4        bytes      magic = ASCII "ALBF"
+4        1        uint8      protocol_version = 1
+5        1        uint8      profile_id = 3
+6        1        uint8      flags = 0x01
+7        4        uint32     experiment_id
+11       4        uint32     session_id
+15       2        uint16     transmitter_id
+17       2        uint16     receiver_group_id
+19       4        uint32     packet_counter
+23       4        uint32     CRC32 de los bytes 0..22
+
+Codificación:
+
+  SERVICE:                  16 bits
+  cabecera ALB:            216 bits
+  TAIL:                      6 bits
+  PAD:                       4 bits
+                            --------
+  entrada BCC:             242 bits
+  BCC K=7, rate 1/2:       484 bits
+  repetición 1:            484 bits en dos símbolos de 242 tonos
+  repetición 2 permutada:  484 bits en otros dos símbolos
+
+La segunda copia usa la permutación p -> (123*p) mod 484. Como 123 y 484 son
+coprimos, contiene cada bit exactamente una vez y lo desplaza a otro tono.
+
+
+5. TRANSMISOR
+-------------
+
+Generador físico:
+  src/python/bf_sensing/he_ndp_like_phy.py
+
+Entrada directa:
+  src/python/bf_sensing/tx_he_ndp_like_usrp.py
+
+Motor UHD común, compartido con beacon y BF-like Golay:
+  src/python/wifi_sensing/tx_wifi_usrp.py
+
+El generador construye todos los campos en banda base compleja, actualiza la
+cabecera ALB para cada contador, normaliza el pico y la entrega al motor UHD.
+La campaña usa por defecto ráfagas UHD temporizadas independientes. A 100 ms
+dan espaciado estable sin transmitir ceros durante el intervalo y evitan los
+underflows que se observaron al cruzar lotes de un burst streamed largo. El
+modo streamed continúa disponible para experimentación mediante
+--tx-strategy streamed, pero no es el valor recomendado para la campaña.
+
+
+6. RECEPTOR
+-----------
+
+Procesador:
+  src/cpp/waveforms/he_ndp_like/he_ndp_like_processor.cpp
+
+Registro en el pipeline:
+  src/cpp/pipeline/waveform_factory.cpp
+
+Configuración online:
+  configs/pipelines/he_ndp_like_40mhz_online.json
+
+Camino de recepción:
+
+  B210/UHD -> bloques IQ -> detector L-STF -> sincronización L-LTF ->
+  correlación HE-LTF[0]/HE-LTF[1] -> corrección CFO -> FFT de HE-LTF ->
+  H=Y/X -> demodulación ALB-DATA -> Viterbi y CRC32 ->
+  JSONL + CF32 + timings
+
+La correlación HE-LTF normalizada se exige por encima de 0,70 antes de las
+FFT. En la validación RF nuestras tramas midieron 0,981..0,989. Esto descarta
+rápidamente candidatos legacy ambientales que también poseen L-STF/L-LTF,
+sin utilizar información futura ni la periodicidad de transmisión.
+
+El filtro final exige transmitter_id=1 y receiver_group_id=0. En un smoke
+test también se añade el experiment_id generado para impedir que una trama de
+otra ejecución sea aceptada.
+
+
+7. SALIDAS
+----------
+
+Por paquete aceptado, el JSONL contiene, entre otros:
+
+  waveform_type_name        "he_ndp_like"
+  schema                    "alb_he_ndp_like_sounding_v1"
+  profile_name              "alb_he_ndp_like_siso_40mhz_v1"
+  experiment_id
+  session_id
+  transmitter_id
+  receiver_group_id
+  packet_counter
+  rx_timestamp_ns y ticks UHD cuando están disponibles
+  snr_db
+  cfo_hz
+  feature_name              "he_ltf_csi"
+  feature_dtype             "complex64"
+  feature_shape             [8,242]
+
+El fichero he_ltf_csi.cf32 concatena los 1936 complejos de cada paquete en
+orden C. Siempre debe cumplirse:
+
+  bytes_cf32 = líneas_jsonl * 8 * 242 * 8
+
+frame-timings.jsonl y block-timings.jsonl guardan latencia por trama y coste
+de procesado por bloque, respectivamente.
+
+
+8. PRUEBAS Y EJECUCION
+----------------------
+
+Test unitario del generador, desde la raíz del submódulo:
+
+  PYTHONPATH=src/python /usr/bin/python3 -m unittest \
+    tests.he_ndp_like.test_he_ndp_like_phy
+
+Regenerar los vectores deterministas:
+
+  PYTHONPATH=src/python /usr/bin/python3 \
+    tests/he_ndp_like/generate_golden.py
+
+Loopback offline normal:
+
+  ./build/cpp/offline_waveform_pipeline --config \
+    configs/pipelines/he_ndp_like_40mhz_offline.json
+
+Loopback que simula 40 -> 40,96 -> 40 Msps:
+
+  ./build/cpp/offline_waveform_pipeline --config \
+    configs/pipelines/he_ndp_like_40mhz_n310_roundtrip_offline.json
+
+Suite C++ completa, incluidos ambos loopbacks:
+
+  ctest --test-dir build/cpp --output-on-failure
+
+Run RF canónica desde el framework padre:
+
+  cd <workspace>
+  PYTHONPATH=src /usr/bin/python3 -m sync_framework.cli \
+    --inventory config/inventory.local.yaml --format json \
+    experiment run profiles/wifi_bf_like.yaml \
+    --param label=he-ndp-like-smoke \
+    --param num_packets=20 \
+    --param bf_period_ms=100 \
+    --param bf_detector_threshold=0.90 \
+    --inference dummy \
+    --allow-hardware-receive --allow-rf-transmit
+
+El framework crea una carpeta autocontenida bajo:
+
+  /srv/sync-experiments/runs/<run_id>/
+
+Incluye config y plan efectivos, logs TX/RX, JSONL, CF32, timings,
+manifiestos, checksums e inferencia dummy opcional. La identidad hardware
+procede exclusivamente del inventario local ignorado.
+
+Campaña etiquetada, por ejemplo tres runs de 590 tramas repartidas en 15 min:
+
+  LABEL="he40-590-thr090-$(date -u +%Y%m%dT%H%M%SZ)"
+
+  PYTHONPATH=. /usr/bin/python3 \
+    tests/he_ndp_like/run_he_ndp_like_campaign.py \
+    --label "$LABEL" \
+    --runs 3 \
+    --campaign-minutes 15 \
+    --num-packets 590 \
+    --period-ms 100 \
+    --detector-threshold 0.90
+
+El launcher de campaña es una capa fina sobre el framework: cada repetición
+crea una run canónica independiente con `run_id`, manifiestos y checksums. La
+campaña se guarda en:
+
+  /srv/sync-experiments/he-ndp-like-campaigns/<label>/
+
+Cada referencia apunta a su run canónica y results.csv resume recepción,
+contadores perdidos, integridad JSONL-CF32, SNR, CFO, potencia, tiempos, eventos
+UHD y estadísticas del receptor. El CF32 de cada run tiene forma lógica
+[N,8,242]. Para reanudar una campaña interrumpida se repite el comando con
+--label y --resume; se reutilizan los parámetros guardados en campaign-plan.json.
+
+
+9. RESULTADO RF DE VALIDACION
+-----------------------------
+
+Configuración validada:
+
+  N310 RF0 TX/RX, gain 65 dB, amplitud digital 0,80
+  B210 RX2, gain 60 dB (55 dB también fue funcional)
+  centro 2462 MHz
+  20 paquetes, periodo 100 ms
+
+Resultado final observado el 11-09-2026 tras robustecer ALB-DATA y añadir la
+validación HE-LTF temprana:
+
+  20/20 paquetes aceptados (100 % en este smoke; no es una garantía RF)
+  contadores recibidos: 0..19, sin huecos
+  SNR: media 21,07 dB; mínimo 17,64 dB; máximo 21,77 dB
+  CFO: aproximadamente -4,0 kHz
+  paquete completo -> JSONL: media 13,38 ms; 11,92..13,84 ms
+  procesado del bloque que contiene la trama: media 4,78 ms
+  cola máxima: 2 de 64 bloques
+  TX: 0 envíos vacíos, burst ACK, sin underflow en el lote
+  JSONL/CF32: 20 líneas y 309760 bytes, cierre exacto
+
+Los dos overflows de la ejecución ocurrieron antes de la ráfaga útil; no hubo
+huecos en sus contadores. El receptor rechaza el tráfico ajeno primero por la
+repetición HE-LTF y finalmente mediante magic, perfil, IDs y CRC32.

@@ -1,0 +1,18 @@
+{
+  "sample_rate_hz": 40000000.0,
+  "packet_starts": [
+    6000,
+    16000,
+    26000
+  ],
+  "packet_counters": [
+    41,
+    42,
+    43
+  ],
+  "experiment_id": 305419896,
+  "session_id": 270544960,
+  "transmitter_id": 7,
+  "receiver_group_id": 2,
+  "cfo_hz": 17300.0
+}

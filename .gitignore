@@ -164,3 +164,9 @@ results/wifi_rx_v2/
 tests/golden/**/*.dat
 tests/golden/**/*.bin
 tests/golden/**/*.sc16
+
+# Small deterministic HE NDP-like vectors required by the offline CTest suite.
+!tests/golden/captures/
+!tests/golden/captures/he_ndp_like_40mhz_*_sc16.dat
+!tests/golden/references/
+!tests/golden/references/he_ndp_like_40mhz_preamble_cf32.dat

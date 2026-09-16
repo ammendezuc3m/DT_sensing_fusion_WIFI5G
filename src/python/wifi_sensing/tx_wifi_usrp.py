@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Generic WiFi waveform transmitter for USRP B210.
+Generic WiFi waveform transmitter for UHD-compatible USRPs.
 
 Current mode:
   --mode beacon   / --beacon
@@ -82,6 +82,26 @@ except ImportError:
         PROFILE_NAME as BF_PROFILE_NAME,
         build_bf_like_waveform,
         describe_layout as describe_bf_layout,
+    )
+
+try:
+    from ..bf_sensing.he_ndp_like_phy import (
+        NUM_HE_LTF,
+        PROFILE_ID as HE_NDP_LIKE_PROFILE_ID,
+        PROFILE_NAME as HE_NDP_LIKE_PROFILE_NAME,
+        SAMPLE_RATE as HE_NDP_LIKE_SAMPLE_RATE,
+        build_he_ndp_like_waveform,
+        describe_layout as describe_he_ndp_like_layout,
+    )
+except ImportError:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    from bf_sensing.he_ndp_like_phy import (
+        NUM_HE_LTF,
+        PROFILE_ID as HE_NDP_LIKE_PROFILE_ID,
+        PROFILE_NAME as HE_NDP_LIKE_PROFILE_NAME,
+        SAMPLE_RATE as HE_NDP_LIKE_SAMPLE_RATE,
+        build_he_ndp_like_waveform,
+        describe_layout as describe_he_ndp_like_layout,
     )
 
 
@@ -537,6 +557,78 @@ class BeamformingPacketBuilder(PacketBuilder):
         }
 
 
+class HeNdpLikePacketBuilder(PacketBuilder):
+    """40 MHz HE-training packet with a minimal proprietary identity field."""
+
+    mode_name = "he_ndp_like"
+
+    def __init__(
+        self,
+        *,
+        period_ms: float,
+        amplitude: float,
+        experiment_id: int,
+        session_id: int,
+        transmitter_id: int,
+        receiver_group_id: int,
+    ) -> None:
+        if period_ms <= 0:
+            raise ValueError("HE NDP-like period must be positive")
+        if not 0 < amplitude <= 1.0:
+            raise ValueError("Amplitude must be in (0, 1]")
+        self.period_ms = period_ms
+        self.amplitude = amplitude
+        self.experiment_id = experiment_id
+        self.session_id = session_id
+        self.transmitter_id = transmitter_id
+        self.receiver_group_id = receiver_group_id
+
+    @property
+    def nominal_period_s(self) -> float:
+        return self.period_ms * 1e-3
+
+    def build(self, packet_index: int) -> BuiltPacket:
+        packet = build_he_ndp_like_waveform(
+            experiment_id=self.experiment_id,
+            session_id=self.session_id,
+            transmitter_id=self.transmitter_id,
+            receiver_group_id=self.receiver_group_id,
+            packet_counter=packet_index,
+        )
+        peak = float(np.max(np.abs(packet.waveform)))
+        if peak <= 0:
+            raise RuntimeError("Generated HE NDP-like waveform has no energy")
+        waveform = (packet.waveform * (self.amplitude / peak)).astype(np.complex64)
+        return BuiltPacket(
+            waveform=waveform,
+            mpdu=packet.mpdu,
+            metadata={
+                "packet_type": "he_ndp_like",
+                "profile_id": HE_NDP_LIKE_PROFILE_ID,
+                "packet_counter": packet_index,
+                "experiment_id": self.experiment_id,
+                "session_id": self.session_id,
+                "transmitter_id": self.transmitter_id,
+                "receiver_group_id": self.receiver_group_id,
+                "fcs32": int.from_bytes(packet.mpdu[-4:], "little"),
+            },
+        )
+
+    def describe(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode_name,
+            "profile": HE_NDP_LIKE_PROFILE_NAME,
+            "phy": "HE-training NDP-like SISO 40 MHz with proprietary ALB-DATA",
+            "period_ms": self.period_ms,
+            "experiment_id": self.experiment_id,
+            "session_id": self.session_id,
+            "transmitter_id": self.transmitter_id,
+            "receiver_group_id": self.receiver_group_id,
+            "num_he_ltf": NUM_HE_LTF,
+            **describe_he_ndp_like_layout(),
+        }
+
+
 def build_packet_builder(args: argparse.Namespace) -> PacketBuilder:
     if args.mode == "beacon":
         return BeaconPacketBuilder(
@@ -579,6 +671,15 @@ def build_packet_builder(args: argparse.Namespace) -> PacketBuilder:
             tx_channel=args.channel,
             tx_antenna_id=args.tx_antenna_id,
             guard_samples=args.guard_samples,
+        )
+    if args.mode == "he_ndp_like":
+        return HeNdpLikePacketBuilder(
+            period_ms=args.period_ms,
+            amplitude=args.amplitude,
+            experiment_id=args.experiment_id,
+            session_id=args.session_id,
+            transmitter_id=args.transmitter_id,
+            receiver_group_id=args.receiver_group_id,
         )
     raise ValueError(f"Unsupported mode: {args.mode}")
 
@@ -759,7 +860,7 @@ def poll_async_tx_events(tx_streamer: Any, timeout_s: float = 0.0) -> list[str]:
 
 
 def resolve_mode(args: argparse.Namespace) -> str:
-    aliases = int(bool(args.beacon)) + int(bool(args.bf))
+    aliases = int(bool(args.beacon)) + int(bool(args.bf)) + int(bool(args.he_ndp_like))
     if aliases > 1:
         raise SystemExit("Use only one of --beacon or --bf.")
 
@@ -767,6 +868,8 @@ def resolve_mode(args: argparse.Namespace) -> str:
         return "beacon"
     if args.bf:
         return "bf"
+    if args.he_ndp_like:
+        return "he_ndp_like"
     return args.mode
 
 
@@ -775,9 +878,14 @@ def make_parser() -> argparse.ArgumentParser:
         description="Generic packet-mode WiFi transmitter for USRP."
     )
 
-    p.add_argument("--mode", choices=["beacon", "bf"], default="beacon")
+    p.add_argument("--mode", choices=["beacon", "bf", "he_ndp_like"], default="beacon")
     p.add_argument("--beacon", action="store_true", help="Alias for --mode beacon.")
     p.add_argument("--bf", action="store_true", help="Alias for --mode bf.")
+    p.add_argument(
+        "--he-ndp-like",
+        action="store_true",
+        help="Alias for --mode he_ndp_like (40 MHz).",
+    )
 
     p.add_argument("--serial", default="")
     p.add_argument(
@@ -923,14 +1031,19 @@ def main() -> None:
         parser.error("Use either --serial or --device-args, not both.")
     args.mode = resolve_mode(args)
     if args.amplitude is None:
-        args.amplitude = 0.68 if args.mode == "bf" else 0.55
+        args.amplitude = 0.68 if args.mode in ("bf", "he_ndp_like") else 0.55
     tx_strategy = args.tx_strategy
     if tx_strategy == "auto":
-        tx_strategy = "continuous" if args.mode == "bf" else "timed"
+        tx_strategy = "streamed" if args.mode == "he_ndp_like" else (
+            "continuous" if args.mode == "bf" else "timed"
+        )
 
-    if abs(args.rate - SAMPLE_RATE) > 1.0:
+    required_rate = (
+        HE_NDP_LIKE_SAMPLE_RATE if args.mode == "he_ndp_like" else SAMPLE_RATE
+    )
+    if abs(args.rate - required_rate) > 1.0:
         raise SystemExit(
-            f"This implementation requires {SAMPLE_RATE:.0f} samples/s."
+            f"Mode {args.mode} requires {required_rate:.0f} samples/s."
         )
     if args.hardware_rate is not None and args.hardware_rate <= 0:
         raise SystemExit("--hardware-rate must be > 0.")

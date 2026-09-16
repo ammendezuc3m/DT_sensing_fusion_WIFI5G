@@ -1,0 +1,246 @@
+ALB HE RANGING NDP SISO 40 MHz v1
+PROPUESTA DE MIGRACION DE BF-LIKE GOLAY-52 A PHY HE
+=====================================================
+
+Estado: diseño; todavía no implementado ni validado por RF.
+Fecha: 2026-09-10.
+
+
+1. OBJETIVO Y ALCANCE
+---------------------
+
+Este perfil sustituirá la waveform propietaria
+alb_bf_like_golay52_siso_20mhz_v2 por una PPDU con la estructura física
+de un HE Ranging Null Data Packet (NDP), reutilizado por IEEE 802.11bf para
+sensing en sub-7 GHz y anchos de banda de hasta 160 MHz.
+
+La primera versión se limita a:
+
+  - banda sub-7 GHz;
+  - 40 MHz y 40 Msps;
+  - una antena TX, una antena RX y un space-time stream;
+  - HE-LTF normal, no Secure HE-LTF;
+  - ocho repeticiones de HE-LTF;
+  - ninguna matriz de steering ni beamforming;
+  - ninguna negociación de sesión y ningún feedback;
+  - transmisión periódica controlada por el framework del experimento.
+
+Esto reproduce la PPDU de medida, pero no constituye por sí solo un
+intercambio 802.11bf completo. En la norma, el contexto de sensing y los
+parámetros del NDP son anunciados por una Sensing NDPA o por un Trigger.
+
+
+2. CONFIGURACION PROPUESTA
+--------------------------
+
+  profile_name                 alb_he_ranging_ndp_siso_40mhz_v1
+  PPDU                         HE Ranging NDP
+  center_frequency_hz          configurable por experimento
+  channel_bandwidth_hz         40 000 000
+  sample_rate_hz               40 000 000
+  num_tx_antennas              1
+  num_rx_antennas              1
+  num_space_time_streams       1
+  spatial_mapping              identidad [1]
+  beamforming_steering         ninguno
+  secure_he_ltf                false
+  he_ltf_type                  2x
+  he_ltf_guard_interval_us     1.6
+  he_ltf_symbol_duration_us    8.0
+  he_ltf_repetitions           8
+  packet_extension_us          4.0
+  nominal_period_ms            configurable; 10 ms para Doppler
+  primary_feature              he_ltf_csi_raw complex64 [8,242]
+  secondary_feature            he_ltf_csi_cpe_corrected [8,242]
+  phase_feature                he_ltf_cpe_phase_rad float32 [8]
+
+En un HE-LTF 2x de 40 MHz hay 242 tonos de entrenamiento según el tone plan
+HE estándar. No se emplean las 52 subportadoras legacy de la versión Golay.
+
+
+3. ESTRUCTURA FISICA DEL NDP
+----------------------------
+
+Campo            Duración     Muestras a 40 Msps
+L-STF              8 us             320
+L-LTF              8 us             320
+L-SIG              4 us             160
+RL-SIG             4 us             160
+HE-SIG-A           8 us             320
+HE-STF             4 us             160
+HE-LTF[0]          8 us             320
+HE-LTF[1]          8 us             320
+HE-LTF[2]          8 us             320
+HE-LTF[3]          8 us             320
+HE-LTF[4]          8 us             320
+HE-LTF[5]          8 us             320
+HE-LTF[6]          8 us             320
+HE-LTF[7]          8 us             320
+Packet Extension   4 us             160
+                                    ----
+Total             104 us           4160 muestras
+
+No hay HE-DATA, PSDU, MAC payload ni FCS de datos. Los ceros entre NDP
+periódicos pertenecen a la estrategia de transmisión del experimento y no
+forman parte de la PPDU.
+
+
+4. FUNCION DE CADA CAMPO
+------------------------
+
+L-STF
+  Detección inicial del paquete, AGC, temporización gruesa y CFO grueso.
+
+L-LTF
+  Sincronización fina, CFO fino, estimación del canal legacy y referencia
+  para decodificar los campos de señalización.
+
+L-SIG
+  Campo legacy. Su LENGTH se construye conforme a la duración total de la
+  PPDU para que las estaciones legacy protejan el medio durante el NDP.
+
+RL-SIG
+  Repetición de L-SIG utilizada como parte de la detección de una PPDU HE.
+
+HE-SIG-A
+  Cabecera PHY estándar de dos símbolos. Describe los parámetros necesarios
+  para interpretar la parte HE, como ancho de banda, dirección, streams,
+  combinación GI/HE-LTF y duración. Lleva su propia comprobación CRC. No se
+  reutilizarán bits reservados para datos privados.
+
+HE-STF
+  Entrenamiento corto de la parte HE para ajuste y estabilización antes de
+  los HE-LTF.
+
+HE-LTF[0..7]
+  Ocho observaciones de la secuencia 2x HE-LTF estándar. Para SISO no se
+  necesita matriz P multistream ni matriz Q de steering: ambas se reducen a
+  la identidad. El receptor obtiene, para cada repetición r y tono k:
+
+      H[r,k] = Y[r,k] / X_HE_LTF[r,k]
+
+Packet Extension
+  Extensión estándar de 4 us al final del HE Ranging NDP.
+
+
+5. IDENTIDAD DEL EXPERIMENTO Y CONTADOR
+---------------------------------------
+
+Un NDP real no dispone de un campo DATA donde introducir experiment_id,
+session_id, packet_counter o timestamps propietarios. Introducir BF-DATA o
+una cabecera propia después del HE-LTF haría que dejase de ser un NDP.
+
+Se contemplan dos modos operativos:
+
+MODO A: SOLO NDP, CONFIGURACION FUERA DE BANDA
+
+  - TX y RX reciben la configuración fija desde el framework.
+  - El framework registra run_id, configuración, tiempo UHD inicial y
+    periodo nominal.
+  - El índice de transmisión se obtiene en TX mediante el scheduler.
+  - RX registra el timestamp UHD de cada detección y su orden de llegada.
+  - La asociación TX/RX se realiza posteriormente por tiempo.
+
+Este modo reproduce fielmente la forma física del NDP, pero el paquete por
+sí solo no prueba que pertenece a nuestra sesión. Otro HE Ranging NDP con la
+misma configuración física sería indistinguible sin información temporal.
+
+MODO B: SENSING NDPA + SIFS + HE RANGING NDP
+
+  Sensing NDPA  ->  SIFS  ->  HE Ranging NDP
+
+  - La NDPA identifica TX y RX mediante TA/RA.
+  - El sounding dialog token permite relacionar anuncio, NDP y medida.
+  - Los STA Info y parámetros asociados describen quién mide el NDP.
+  - El NDP continúa sin contener payload propietario.
+
+La NDPA no es una negociación completa de sesión; es el anuncio inmediato
+del NDP. Es la opción recomendada si se necesita identidad sobre el aire y
+mayor cercanía al funcionamiento de IEEE 802.11bf.
+
+
+6. DIFERENCIAS RESPECTO A GOLAY-52 V2
+-------------------------------------
+
+Golay-52 v2                         HE Ranging NDP 40 MHz
+-------------                       ---------------------
+PHY propietaria                     PHY HE reutilizada por 802.11bf
+20 MHz / 20 Msps                    40 MHz / 40 Msps
+FFT legacy de 64                    procesamiento HE 2x
+52 tonos Golay propios              242 tonos HE-LTF estándar
+BF-SIG propietario                  HE-SIG-A estándar
+BF-STF propietario                  HE-STF estándar
+8 BF-LTF Ga/Gb                      8 repeticiones HE-LTF
+BF-DATA de 108 bytes                ningún DATA
+contador dentro de la trama         contador externo o token NDPA
+CSI [8,52]                          CSI [8,242]
+248 us con guardas                   104 us sin separación periódica
+
+Golay no forma parte del nuevo perfil. Sigue siendo válido como experimento
+de sounding propietario y debe conservarse como perfil v2 independiente.
+
+
+7. RECEPCION Y TRATAMIENTO DE FASE
+----------------------------------
+
+El receptor nuevo deberá:
+
+  1. Detectar L-STF.
+  2. Estimar CFO grueso.
+  3. Sincronizar y obtener CFO fino con L-LTF.
+  4. Validar L-SIG y RL-SIG.
+  5. Decodificar y validar HE-SIG-A.
+  6. Localizar HE-STF y los ocho HE-LTF.
+  7. Demodular el tone plan 2x HE-LTF de 40 MHz.
+  8. Calcular H=Y/X para cada repetición y tono.
+  9. Publicar CSI bruto, CSI corregido y fase común estimada.
+
+No se debe corregir cada repetición independientemente y conservar solo el
+resultado corregido. Para Doppler, esa operación podría eliminar precisamente
+la evolución de fase común que se desea medir.
+
+Se guardarán:
+
+  he_ltf_csi_raw
+    CSI después de una única corrección de CFO/timing basada en el preámbulo.
+
+  he_ltf_cpe_phase_rad
+    Fase común observada en cada repetición.
+
+  he_ltf_csi_cpe_corrected
+    Copia estabilizada para fingerprinting y estimación de magnitud.
+
+Las ocho repeticiones dentro del mismo NDP ayudan sobre todo a aumentar SNR
+y comprobar consistencia. El Doppler humano se estimará principalmente a
+través de la evolución entre NDP consecutivos, por ejemplo a 10 ms.
+
+
+8. CAMINO DE IMPLEMENTACION SIN ROMPER V2
+-----------------------------------------
+
+La implementación se realizará como un perfil separado:
+
+  - no modificar el generador o receptor Golay-52 existente;
+  - añadir generador HE Ranging NDP determinista;
+  - añadir receptor HE Ranging NDP específico;
+  - reutilizar detector L-STF, sincronización L-LTF, fuentes UHD, writers,
+    métricas, timestamps y framework de campañas;
+  - crear primero pruebas de vector conocido y loopback offline;
+  - comparar la waveform con un generador de referencia independiente;
+  - después realizar smoke RF y campaña de recepción.
+
+
+9. REFERENCIAS
+--------------
+
+IEEE Std 802.11bf-2025:
+  https://standards.ieee.org/ieee/802.11bf/11574/
+
+IEEE 802.11-22/1819r0, reutilización de HE (TB) Ranging NDP y EHT NDP:
+  https://mentor.ieee.org/802.11/dcn/22/11-22-1819-00-00bf-reuse-of-he-tb-ranging-ndp-and-eht-sounding-ndp-in-802-11bf.pptx
+
+IEEE 802.11-22/0415r0, comparación y selección de NDP:
+  https://mentor.ieee.org/802.11/dcn/22/11-22-0415-00-00bf-ndp-selection-for-802-11bf-comparison.pptx
+
+IEEE TGbf, discusión sobre no definir una nueva PHY NDP en sub-7 GHz:
+  https://www.ieee802.org/11/email/stds-802-11-tgbf/msg00563.html

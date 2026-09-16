@@ -1,0 +1,45 @@
+{
+  "pipeline": {
+    "mode": "offline",
+    "waveform": "he_ndp_like",
+    "profile": "alb_he_ndp_like_siso_40mhz_v1",
+    "block_samples": 2000000,
+    "overlap_samples": 16000
+  },
+  "input": {
+    "format": "sc16_le",
+    "path": "/tmp/he40_rf_capture.sc16",
+    "sample_rate_hz": 40000000,
+    "center_frequency_hz": 2462000000
+  },
+  "output": {
+    "directory": "/tmp/he40_rf_decode",
+    "features_filename": "feature_frames.jsonl"
+  },
+  "waveform_config": {
+    "preamble_reference": "tests/golden/references/he_ndp_like_40mhz_preamble_cf32.dat",
+    "detector": {
+      "lag_samples": 32,
+      "correlation_window": 128,
+      "metric_threshold": 0.90,
+      "minimum_plateau": 64,
+      "minimum_power": 0.000001,
+      "minimum_packet_spacing": 7000
+    },
+    "synchronizer": {
+      "search_before": 256,
+      "search_after": 64,
+      "minimum_preamble_metric": 0.45,
+      "minimum_lltf_timing_metric": 0.40,
+      "minimum_he_ltf_repetition_metric": 0.70,
+      "maximum_absolute_cfo_hz": 300000
+    },
+    "filters": {
+      "transmitter_id": 1,
+      "receiver_group_id": 0
+    },
+    "duplicate_tolerance_samples": 1024,
+    "include_alb_data": true,
+    "log_synchronized_candidates": true
+  }
+}

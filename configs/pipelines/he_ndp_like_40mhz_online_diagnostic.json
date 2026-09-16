@@ -1,0 +1,63 @@
+{
+  "pipeline": {
+    "mode": "online",
+    "waveform": "he_ndp_like",
+    "profile": "alb_he_ndp_like_siso_40mhz_v1",
+    "block_samples": 400000,
+    "overlap_samples": 16000,
+    "iq_queue_capacity": 64
+  },
+  "input": {
+    "driver": "uhd",
+    "device_args": "serial=CHANGE_ME_WIFI_RX_SERIAL",
+    "channel": 0,
+    "sample_rate_hz": 40000000,
+    "center_frequency_hz": 2462000000,
+    "gain_db": 60,
+    "bandwidth_hz": 40000000,
+    "antenna": "RX2",
+    "clock_source": "internal",
+    "time_source": "internal",
+    "cpu_format": "fc32",
+    "wire_format": "sc16",
+    "receive_timeout_seconds": 1.0
+  },
+  "output": {
+    "console": true,
+    "write_features": true,
+    "feature_path": "results/he_ndp_like/diagnostic/features.jsonl",
+    "publisher": "none",
+    "write_csi_raw": true,
+    "csi_raw_path": "results/he_ndp_like/diagnostic/he_ltf_csi.cf32",
+    "csi_elements_per_frame": 1936,
+    "write_timings": true,
+    "frame_timing_path": "results/he_ndp_like/diagnostic/frame-timings.jsonl",
+    "block_timing_path": "results/he_ndp_like/diagnostic/block-timings.jsonl"
+  },
+  "waveform_config": {
+    "preamble_reference": "tests/golden/references/he_ndp_like_40mhz_preamble_cf32.dat",
+    "detector": {
+      "lag_samples": 32,
+      "correlation_window": 128,
+      "metric_threshold": 0.90,
+      "minimum_plateau": 64,
+      "minimum_power": 1e-7,
+      "minimum_packet_spacing": 7000
+    },
+    "synchronizer": {
+      "search_before": 256,
+      "search_after": 64,
+      "minimum_preamble_metric": 0.45,
+      "minimum_lltf_timing_metric": 0.0,
+      "minimum_he_ltf_repetition_metric": 0.70,
+      "maximum_absolute_cfo_hz": 300000
+    },
+    "filters": {
+      "transmitter_id": 1,
+      "receiver_group_id": 0
+    },
+    "duplicate_tolerance_samples": 1024,
+    "include_alb_data": true,
+    "log_synchronized_candidates": true
+  }
+}
