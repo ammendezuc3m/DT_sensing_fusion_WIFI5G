@@ -174,6 +174,35 @@ def decode_cli_result(stdout: str) -> dict:
     return value
 
 
+def locate_framework_run(run_label: str) -> dict:
+    candidates: list[tuple[int, Path, dict]] = []
+    for run_dir in (STORAGE_ROOT / "runs").glob("run_*"):
+        plan_path = run_dir / ".control/plan.json"
+        if not plan_path.is_file():
+            continue
+        try:
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if plan.get("parameters", {}).get("label") != run_label:
+            continue
+        candidates.append((plan_path.stat().st_mtime_ns, run_dir, plan))
+    if not candidates:
+        raise RuntimeError(f"cannot locate framework run for label {run_label}")
+    _, run_dir, _ = max(candidates)
+    state_path = run_dir / ".control/state.json"
+    state = (
+        json.loads(state_path.read_text(encoding="utf-8"))
+        if state_path.is_file()
+        else {}
+    )
+    return {
+        "run_id": run_dir.name,
+        "run_dir": str(run_dir),
+        "dataset_state": state.get("state", "UNKNOWN"),
+    }
+
+
 def main() -> int:
     args = arguments()
     campaign_dir = CAMPAIGN_ROOT / args.label
@@ -275,12 +304,15 @@ def main() -> int:
             )
             if completed.returncode == 0:
                 result = decode_cli_result(completed.stdout)
-                (runs_dir / f"run-{run_number:03d}.json").write_text(
-                    json.dumps(result, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8",
-                )
             else:
                 failures += 1
+                result = locate_framework_run(run_label)
+            result["framework_exit_code"] = completed.returncode
+            result["campaign_run_number"] = run_number
+            (runs_dir / f"run-{run_number:03d}.json").write_text(
+                json.dumps(result, indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
             print(
                 f"CAMPAIGN_RESULT | run={run_number}/{args.runs} "
                 f"| exit_code={completed.returncode}",

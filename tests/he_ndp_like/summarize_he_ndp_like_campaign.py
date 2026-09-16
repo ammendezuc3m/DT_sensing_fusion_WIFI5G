@@ -115,7 +115,19 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         if manifest_path.is_file()
         else {}
     )
-    canonical = bool(manifest)
+    framework_plan_path = run_dir / ".control/plan.json"
+    framework_plan = (
+        json.loads(framework_plan_path.read_text(encoding="utf-8"))
+        if framework_plan_path.is_file()
+        else {}
+    )
+    framework_state_path = run_dir / ".control/state.json"
+    framework_state = (
+        json.loads(framework_state_path.read_text(encoding="utf-8"))
+        if framework_state_path.is_file()
+        else {}
+    )
+    canonical = bool(manifest or framework_plan)
     result_path = run_dir / "result.json"
     result = (
         json.loads(result_path.read_text(encoding="utf-8"))
@@ -128,7 +140,9 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         if plan_path.is_file()
         else {}
     )
-    parameters = manifest.get("parameters", {})
+    parameters = manifest.get(
+        "parameters", framework_plan.get("parameters", {})
+    )
     rx_dir = run_dir / ("rx_wifi" if canonical else "rx")
     tx_dir = run_dir / ("tx_wifi" if canonical else "tx")
     feature_path = rx_dir / "features.jsonl"
@@ -168,10 +182,16 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         "label": result.get(
             "label", plan.get("label", parameters.get("label", run_dir.name))
         ),
-        "started_utc": result.get("started_utc"),
-        "finished_utc": result.get("finished_utc"),
-        "experiment_id": result.get("experiment_id", plan.get("experiment_id")),
-        "session_id": result.get("session_id", plan.get("session_id")),
+        "started_utc": result.get("started_utc", framework_state.get("created_at")),
+        "finished_utc": result.get("finished_utc", framework_state.get("updated_at")),
+        "experiment_id": result.get(
+            "experiment_id",
+            plan.get("experiment_id", counters and next(iter_jsonl(feature_path)).get("experiment_id")),
+        ),
+        "session_id": result.get(
+            "session_id",
+            plan.get("session_id", counters and next(iter_jsonl(feature_path)).get("session_id")),
+        ),
         "detector_threshold": result.get(
             "detector_threshold",
             plan.get("detector_threshold", parameters.get("bf_detector_threshold")),
@@ -188,12 +208,17 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         "tx_amplitude": result.get(
             "amplitude", plan.get("amplitude", parameters.get("bf_tx_amplitude"))
         ),
-        "tx_strategy": result.get("tx_strategy", plan.get("tx_strategy")),
+        "tx_strategy": result.get(
+            "tx_strategy", plan.get("tx_strategy", tx_state.get("tx_strategy"))
+        ),
         "requested_packets": requested,
         "received_valid_frames": feature_rows,
         "unique_expected_counters": len(received_expected),
         "reception_percent": 100.0 * len(received_expected) / requested if requested else 0.0,
-        "accepted": result.get("accepted", manifest.get("state") == "COMPLETE"),
+        "accepted": result.get(
+            "accepted",
+            manifest.get("state", framework_state.get("state")) == "COMPLETE",
+        ),
         "missing_packet_count": len(missing),
         "missing_packet_counters": ",".join(map(str, missing)),
         "unexpected_packet_counters": ",".join(map(str, sorted(unique - expected))),
@@ -204,8 +229,14 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         "csi_bytes": csi_bytes,
         "expected_csi_bytes": feature_rows * CSI_BYTES_PER_FRAME,
         "jsonl_cf32_closure_ok": csi_bytes == feature_rows * CSI_BYTES_PER_FRAME,
-        "tx_exit_code": result.get("tx_exit_code"),
-        "rx_exit_code": result.get("rx_exit_code"),
+        "tx_exit_code": result.get(
+            "tx_exit_code",
+            framework_state.get("processes", {}).get("tx_wifi", {}).get("exit_code"),
+        ),
+        "rx_exit_code": result.get(
+            "rx_exit_code",
+            framework_state.get("processes", {}).get("rx_wifi", {}).get("exit_code"),
+        ),
         "tx_sent_packets": tx_state.get("sent_packets"),
         "tx_zero_sends": tx_state.get("total_zero_sends"),
         "tx_async_events": json.dumps(async_counts, sort_keys=True),
