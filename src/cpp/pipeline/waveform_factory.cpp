@@ -6,6 +6,7 @@
 #include "waveforms/wifi_nonht/wifi_nonht_processor.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -530,8 +531,16 @@ create_waveform_processor(
                 he_config.filters.receiver_group_id = static_cast<std::uint16_t>(value);
             }
         }
-        return std::make_unique<he_ndp_like::HeNdpLikeProcessor>(
-            std::move(he_config), sample_rate_hz);
+        if (std::abs(sample_rate_hz - 20.0e6) <= 1.0) {
+            return std::make_unique<he_ndp_like::HeNdpLike20Processor>(
+                std::move(he_config), sample_rate_hz);
+        }
+        if (std::abs(sample_rate_hz - 40.0e6) <= 1.0) {
+            return std::make_unique<he_ndp_like::HeNdpLikeProcessor>(
+                std::move(he_config), sample_rate_hz);
+        }
+        throw std::invalid_argument(
+            "HE NDP-like requires 20 Msps or 40 Msps");
     }
 
     if (waveform_name == "wifi_ndp") {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Convenience entry point for ALB HE NDP-like 40 MHz transmission."""
+"""Convenience entry point for selectable 20/40 MHz ALB HE NDP-like transmission."""
 
 from __future__ import annotations
 
@@ -16,8 +16,10 @@ from wifi_sensing.tx_wifi_usrp import main
 if __name__ == "__main__":
     if "--mode" not in sys.argv and "--he-ndp-like" not in sys.argv:
         sys.argv[1:1] = ["--mode", "he_ndp_like"]
-    if "--rate" not in sys.argv:
-        sys.argv.extend(["--rate", "40e6"])
     if "--bandwidth" not in sys.argv:
         sys.argv.extend(["--bandwidth", "40e6"])
+
+    bandwidth = float(sys.argv[sys.argv.index("--bandwidth") + 1])
+    if "--rate" not in sys.argv:
+        sys.argv.extend(["--rate", str(bandwidth)])
     main()

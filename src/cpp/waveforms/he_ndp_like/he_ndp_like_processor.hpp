@@ -46,4 +46,19 @@ private:
     std::uint64_t last_global_detection_{0U};
 };
 
+class HeNdpLike20Processor final : public IWaveformProcessor {
+public:
+    HeNdpLike20Processor(ProcessorConfig config, double sample_rate_hz);
+    [[nodiscard]] std::string name() const override;
+    std::vector<FeatureFrame> process(const IqBlock& block, ProcessingStats& stats) override;
+    void reset() override;
+
+private:
+    ProcessorConfig config_;
+    double sample_rate_hz_;
+    wifi_nonht::PacketDetector detector_;
+    bool has_last_detection_{false};
+    std::uint64_t last_global_detection_{0U};
+};
+
 }  // namespace sensing::he_ndp_like

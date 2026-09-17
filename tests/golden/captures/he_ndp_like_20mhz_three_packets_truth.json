@@ -1,0 +1,24 @@
+{
+  "sample_rate_hz": 20000000.0,
+  "packet_starts": [
+    4000,
+    12000,
+    20000
+  ],
+  "packet_counters": [
+    41,
+    42,
+    43
+  ],
+  "experiment_id": 305419896,
+  "session_id": 270544960,
+  "transmitter_id": 7,
+  "receiver_group_id": 2,
+  "cfo_hz": 0.0,
+  "packet_samples": 3360,
+  "feature_shape": [
+    8,
+    122
+  ],
+  "profile": "alb_he_ndp_like_siso_20mhz_v1"
+}

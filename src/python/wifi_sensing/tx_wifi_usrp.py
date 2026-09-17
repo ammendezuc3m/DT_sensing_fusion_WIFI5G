@@ -104,6 +104,11 @@ except ImportError:
         describe_layout as describe_he_ndp_like_layout,
     )
 
+try:
+    from ..bf_sensing import he_ndp_like_phy_20mhz as he_ndp_like_phy_20
+except ImportError:
+    from bf_sensing import he_ndp_like_phy_20mhz as he_ndp_like_phy_20
+
 
 WIFI_24_GHZ_CHANNELS_HZ = {
     ch: int(2.412e9 + (ch - 1) * 5e6)
@@ -558,7 +563,7 @@ class BeamformingPacketBuilder(PacketBuilder):
 
 
 class HeNdpLikePacketBuilder(PacketBuilder):
-    """40 MHz HE-training packet with a minimal proprietary identity field."""
+    """Selectable 20/40 MHz HE-training packet with proprietary ALB identity."""
 
     mode_name = "he_ndp_like"
 
@@ -571,7 +576,10 @@ class HeNdpLikePacketBuilder(PacketBuilder):
         session_id: int,
         transmitter_id: int,
         receiver_group_id: int,
+        bandwidth_mhz: int,
     ) -> None:
+        if bandwidth_mhz not in (20, 40):
+            raise ValueError("HE NDP-like bandwidth must be 20 or 40 MHz")
         if period_ms <= 0:
             raise ValueError("HE NDP-like period must be positive")
         if not 0 < amplitude <= 1.0:
@@ -582,13 +590,16 @@ class HeNdpLikePacketBuilder(PacketBuilder):
         self.session_id = session_id
         self.transmitter_id = transmitter_id
         self.receiver_group_id = receiver_group_id
+        self.bandwidth_mhz = bandwidth_mhz
 
     @property
     def nominal_period_s(self) -> float:
         return self.period_ms * 1e-3
 
     def build(self, packet_index: int) -> BuiltPacket:
-        packet = build_he_ndp_like_waveform(
+        phy = he_ndp_like_phy_20 if self.bandwidth_mhz == 20 else None
+        builder = phy.build_he_ndp_like_waveform if phy is not None else build_he_ndp_like_waveform
+        packet = builder(
             experiment_id=self.experiment_id,
             session_id=self.session_id,
             transmitter_id=self.transmitter_id,
@@ -604,7 +615,7 @@ class HeNdpLikePacketBuilder(PacketBuilder):
             mpdu=packet.mpdu,
             metadata={
                 "packet_type": "he_ndp_like",
-                "profile_id": HE_NDP_LIKE_PROFILE_ID,
+                "profile_id": (he_ndp_like_phy_20.PROFILE_ID if self.bandwidth_mhz == 20 else HE_NDP_LIKE_PROFILE_ID),
                 "packet_counter": packet_index,
                 "experiment_id": self.experiment_id,
                 "session_id": self.session_id,
@@ -615,17 +626,20 @@ class HeNdpLikePacketBuilder(PacketBuilder):
         )
 
     def describe(self) -> dict[str, Any]:
+        phy20 = self.bandwidth_mhz == 20
+        profile_name = he_ndp_like_phy_20.PROFILE_NAME if phy20 else HE_NDP_LIKE_PROFILE_NAME
+        layout = he_ndp_like_phy_20.describe_layout() if phy20 else describe_he_ndp_like_layout()
         return {
             "mode": self.mode_name,
-            "profile": HE_NDP_LIKE_PROFILE_NAME,
-            "phy": "HE-training NDP-like SISO 40 MHz with proprietary ALB-DATA",
+            "profile": profile_name,
+            "phy": f"HE-training NDP-like SISO {self.bandwidth_mhz} MHz with proprietary ALB-DATA",
             "period_ms": self.period_ms,
             "experiment_id": self.experiment_id,
             "session_id": self.session_id,
             "transmitter_id": self.transmitter_id,
             "receiver_group_id": self.receiver_group_id,
             "num_he_ltf": NUM_HE_LTF,
-            **describe_he_ndp_like_layout(),
+            **layout,
         }
 
 
@@ -680,6 +694,7 @@ def build_packet_builder(args: argparse.Namespace) -> PacketBuilder:
             session_id=args.session_id,
             transmitter_id=args.transmitter_id,
             receiver_group_id=args.receiver_group_id,
+            bandwidth_mhz=int(round(args.bandwidth / 1e6)),
         )
     raise ValueError(f"Unsupported mode: {args.mode}")
 
@@ -1038,12 +1053,18 @@ def main() -> None:
             "continuous" if args.mode == "bf" else "timed"
         )
 
-    required_rate = (
-        HE_NDP_LIKE_SAMPLE_RATE if args.mode == "he_ndp_like" else SAMPLE_RATE
-    )
+    if args.mode == "he_ndp_like":
+        bandwidth_mhz = int(round(args.bandwidth / 1e6))
+        if bandwidth_mhz not in (20, 40):
+            raise SystemExit("HE NDP-like requires --bandwidth 20e6 or 40e6.")
+        required_rate = float(bandwidth_mhz * 1_000_000)
+    else:
+        required_rate = SAMPLE_RATE
+
     if abs(args.rate - required_rate) > 1.0:
         raise SystemExit(
-            f"Mode {args.mode} requires {required_rate:.0f} samples/s."
+            f"Mode {args.mode} with {args.bandwidth/1e6:.0f} MHz bandwidth "
+            f"requires {required_rate:.0f} samples/s."
         )
     if args.hardware_rate is not None and args.hardware_rate <= 0:
         raise SystemExit("--hardware-rate must be > 0.")

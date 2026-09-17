@@ -45,6 +45,14 @@ def arguments() -> argparse.Namespace:
     parser.add_argument("--campaign-minutes", type=float, default=15.0)
     parser.add_argument("--num-packets", type=int, default=590)
     parser.add_argument("--period-ms", type=float, default=100.0)
+    parser.add_argument(
+        "--bandwidth-mhz",
+        type=int,
+        choices=(20, 40),
+        default=40,
+        help="HE/NDP-like PHY channel bandwidth in MHz (default: 40).",
+    )
+
     parser.add_argument("--detector-threshold", type=float, default=0.90)
     parser.add_argument("--rx-gain-db", type=float, default=60.0)
     parser.add_argument("--tx-gain-db", type=float, default=65.0)
@@ -86,7 +94,10 @@ def campaign_plan(args: argparse.Namespace, start: float) -> dict:
         "schema": "alb_he_ndp_like_framework_campaign_v1",
         "label": args.label,
         "created_utc": utc_iso(start),
-        "profile": "alb_he_ndp_like_siso_40mhz_v1",
+        "profile": f"alb_he_ndp_like_siso_{args.bandwidth_mhz}mhz_v1",
+        "bandwidth_mhz": args.bandwidth_mhz,
+        "sample_rate_hz": args.bandwidth_mhz * 1_000_000,
+        "hardware_rate_hz": args.bandwidth_mhz * 1_024_000,
         "framework_profile": "wifi_bf_like",
         "runs": args.runs,
         "campaign_minutes": args.campaign_minutes,
@@ -110,7 +121,7 @@ def campaign_plan(args: argparse.Namespace, start: float) -> dict:
         "artifacts": {
             "canonical_runs": "runs/<run_id>",
             "features": "rx_wifi/features.jsonl",
-            "csi": "rx_wifi/csi.cf32, complex64 [N,8,242]",
+            "csi": f"rx_wifi/csi.cf32, complex64 [N,8,{122 if args.bandwidth_mhz == 20 else 242}]",
             "summary": "results.csv",
         },
     }
@@ -128,6 +139,7 @@ def framework_command(
         "--param", f"label={run_label}",
         "--param", f"num_packets={args.num_packets}",
         "--param", f"bf_period_ms={args.period_ms}",
+        "--param", f"bf_bandwidth_mhz={args.bandwidth_mhz}",
         "--param", f"bf_detector_threshold={args.detector_threshold}",
         "--param", f"bf_rx_gain_db={args.rx_gain_db}",
         "--param", f"bf_tx_gain_db={args.tx_gain_db}",
@@ -225,6 +237,12 @@ def main() -> int:
             ("rx_max_drain_seconds", "rx_max_drain_seconds"),
         ):
             setattr(args, argument, plan[key])
+        args.bandwidth_mhz = int(plan.get("bandwidth_mhz", 40))
+        if args.bandwidth_mhz not in (20, 40):
+            raise SystemExit(
+                f"invalid bandwidth_mhz in campaign-plan.json: {args.bandwidth_mhz}"
+            )
+
         schedule = [
             datetime.fromisoformat(value).timestamp()
             for value in plan["schedule_utc"]
