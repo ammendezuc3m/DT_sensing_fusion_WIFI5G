@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build a per-run CSV for an ALB HE NDP-like 40 MHz campaign."""
+"""Build a per-run CSV for an ALB HE NDP-like 20/40 MHz campaign."""
 
 from __future__ import annotations
 
@@ -13,8 +13,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 
-CSI_ELEMENTS = 8 * 242
-CSI_BYTES_PER_FRAME = CSI_ELEMENTS * 8
+CSI_TONES_BY_BANDWIDTH = {20: 122, 40: 242}
 TIMING_FIELDS = {
     "queue_wait": ("block-timings.jsonl", "queue_wait_us"),
     "block_processing": ("block-timings.jsonl", "processing_us"),
@@ -148,12 +147,20 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
     feature_path = rx_dir / "features.jsonl"
     feature_rows, invalid_lines, feature_complete = jsonl_integrity(feature_path)
     counters: list[int] = []
+    feature_shapes: list[list[int]] = []
     snr: list[float] = []
     cfo: list[float] = []
     power: list[float] = []
     for item in iter_jsonl(feature_path):
         if isinstance(item.get("packet_counter"), int):
             counters.append(item["packet_counter"])
+        shape = item.get("feature_shape")
+        if (
+            isinstance(shape, list)
+            and len(shape) == 2
+            and all(isinstance(value, int) for value in shape)
+        ):
+            feature_shapes.append(shape)
         for key, target in (("snr_db", snr), ("cfo_hz", cfo), ("power_dbfs", power)):
             value = item.get(key)
             if isinstance(value, (int, float)) and not isinstance(value, bool):
@@ -178,6 +185,18 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         else {}
     )
     async_counts = tx_state.get("async_event_counts", {})
+    bandwidth_mhz = int(
+        parameters.get(
+            "bf_bandwidth_mhz",
+            tx_state.get("bandwidth_hz", 40_000_000) / 1_000_000,
+        )
+    )
+    expected_shape = [8, CSI_TONES_BY_BANDWIDTH[bandwidth_mhz]]
+    feature_shape = feature_shapes[0] if feature_shapes else expected_shape
+    csi_bytes_per_frame = math.prod(feature_shape) * 8
+    consistent_feature_shapes = all(
+        shape == feature_shape for shape in feature_shapes
+    )
     row: dict[str, Any] = {
         "label": result.get(
             "label", plan.get("label", parameters.get("label", run_dir.name))
@@ -225,10 +244,14 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         "duplicate_counter_count": len(counters) - len(unique),
         "invalid_json_lines": invalid_lines,
         "feature_jsonl_complete": feature_complete,
-        "csi_shape_per_frame": "8x242",
+        "csi_shape_per_frame": "x".join(map(str, feature_shape)),
         "csi_bytes": csi_bytes,
-        "expected_csi_bytes": feature_rows * CSI_BYTES_PER_FRAME,
-        "jsonl_cf32_closure_ok": csi_bytes == feature_rows * CSI_BYTES_PER_FRAME,
+        "expected_csi_bytes": feature_rows * csi_bytes_per_frame,
+        "jsonl_cf32_closure_ok": (
+            consistent_feature_shapes
+            and feature_shape == expected_shape
+            and csi_bytes == feature_rows * csi_bytes_per_frame
+        ),
         "tx_exit_code": result.get(
             "tx_exit_code",
             framework_state.get("processes", {}).get("tx_wifi", {}).get("exit_code"),
