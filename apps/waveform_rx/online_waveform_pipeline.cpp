@@ -400,7 +400,8 @@ int main(int argc, char** argv) {
                 std::make_unique<
                     sensing::io::FeatureJsonlWriter
                 >(
-                    feature_path
+                    feature_path,
+                    true
                 );
         }
 
@@ -1287,6 +1288,10 @@ int main(int argc, char** argv) {
         status_thread.join();
 
         source.stop();
+
+        if (feature_writer) {
+            feature_writer->close();
+        }
 
         std::cout
             << "\n========================================\n"

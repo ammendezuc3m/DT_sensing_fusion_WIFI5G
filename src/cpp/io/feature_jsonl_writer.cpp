@@ -11,8 +11,9 @@
 namespace sensing::io {
 
 FeatureJsonlWriter::FeatureJsonlWriter(
-    const std::filesystem::path& path
-) {
+    const std::filesystem::path& path,
+    const bool asynchronous
+) : asynchronous_(asynchronous) {
     if (
         path.has_parent_path()
         && !path.parent_path().empty()
@@ -29,6 +30,20 @@ FeatureJsonlWriter::FeatureJsonlWriter(
             "No se pudo crear el fichero JSONL: "
             + path.string()
         );
+    }
+
+    if (asynchronous_) {
+        writer_thread_ = std::thread{
+            &FeatureJsonlWriter::writer_loop,
+            this
+        };
+    }
+}
+
+FeatureJsonlWriter::~FeatureJsonlWriter() {
+    try {
+        close();
+    } catch (...) {
     }
 }
 
@@ -134,12 +149,89 @@ void FeatureJsonlWriter::write(
     object["payload"] =
         frame.payload;
 
-    output_ << object.dump() << '\n';
+    std::string line = object.dump();
+    line.push_back('\n');
+
+    if (asynchronous_) {
+        std::lock_guard lock{mutex_};
+        if (writer_error_) {
+            std::rethrow_exception(writer_error_);
+        }
+        if (closing_) {
+            throw std::logic_error(
+                "FeatureJsonlWriter cerrado"
+            );
+        }
+        pending_.push_back(std::move(line));
+        condition_.notify_one();
+        return;
+    }
+
+    output_ << line;
     output_.flush();
 
     if (!output_) {
         throw std::runtime_error(
             "Error escribiendo FeatureFrame"
+        );
+    }
+}
+
+void FeatureJsonlWriter::writer_loop() {
+    try {
+        while (true) {
+            std::string line;
+            {
+                std::unique_lock lock{mutex_};
+                condition_.wait(lock, [&] {
+                    return closing_ || !pending_.empty();
+                });
+                if (pending_.empty()) {
+                    break;
+                }
+                line = std::move(pending_.front());
+                pending_.pop_front();
+            }
+
+            output_ << line;
+            output_.flush();
+            if (!output_) {
+                throw std::runtime_error(
+                    "Error escribiendo FeatureFrame"
+                );
+            }
+        }
+    } catch (...) {
+        std::lock_guard lock{mutex_};
+        writer_error_ = std::current_exception();
+    }
+}
+
+void FeatureJsonlWriter::close() {
+    if (closed_) {
+        return;
+    }
+
+    if (asynchronous_) {
+        {
+            std::lock_guard lock{mutex_};
+            closing_ = true;
+        }
+        condition_.notify_one();
+        if (writer_thread_.joinable()) {
+            writer_thread_.join();
+        }
+    }
+
+    output_.flush();
+    closed_ = true;
+
+    if (writer_error_) {
+        std::rethrow_exception(writer_error_);
+    }
+    if (!output_) {
+        throw std::runtime_error(
+            "Error cerrando FeatureJsonlWriter"
         );
     }
 }
