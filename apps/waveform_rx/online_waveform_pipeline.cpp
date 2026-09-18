@@ -15,14 +15,18 @@
 #include <chrono>
 #include <cmath>
 #include <complex>
+#include <condition_variable>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
+#include <deque>
+#include <exception>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -65,34 +69,129 @@ std::uint64_t steady_now_ns() {
     );
 }
 
-std::unique_ptr<std::ofstream> open_jsonl_output(
+class AsyncJsonlOutput {
+public:
+    explicit AsyncJsonlOutput(
+        const std::filesystem::path& path
+    ) {
+        if (
+            path.has_parent_path()
+            && !path.parent_path().empty()
+        ) {
+            std::filesystem::create_directories(
+                path.parent_path()
+            );
+        }
+        output_.open(path, std::ios::out | std::ios::trunc);
+        if (!output_) {
+            throw std::runtime_error(
+                "No se pudo crear el fichero JSONL: "
+                + path.string()
+            );
+        }
+        writer_thread_ = std::thread{
+            &AsyncJsonlOutput::writer_loop,
+            this
+        };
+    }
+
+    ~AsyncJsonlOutput() {
+        try {
+            close();
+        } catch (...) {
+        }
+    }
+
+    void write(const nlohmann::json& row) {
+        std::string line = row.dump();
+        line.push_back('\n');
+        std::lock_guard lock{mutex_};
+        if (writer_error_) {
+            std::rethrow_exception(writer_error_);
+        }
+        if (closing_) {
+            throw std::logic_error("AsyncJsonlOutput cerrado");
+        }
+        pending_.push_back(std::move(line));
+        condition_.notify_one();
+    }
+
+    void close() {
+        if (closed_) {
+            return;
+        }
+        {
+            std::lock_guard lock{mutex_};
+            closing_ = true;
+        }
+        condition_.notify_one();
+        if (writer_thread_.joinable()) {
+            writer_thread_.join();
+        }
+        output_.flush();
+        closed_ = true;
+        if (writer_error_) {
+            std::rethrow_exception(writer_error_);
+        }
+        if (!output_) {
+            throw std::runtime_error(
+                "Error cerrando fichero JSONL"
+            );
+        }
+    }
+
+private:
+    void writer_loop() {
+        try {
+            while (true) {
+                std::string line;
+                {
+                    std::unique_lock lock{mutex_};
+                    condition_.wait(lock, [&] {
+                        return closing_ || !pending_.empty();
+                    });
+                    if (pending_.empty()) {
+                        break;
+                    }
+                    line = std::move(pending_.front());
+                    pending_.pop_front();
+                }
+                output_ << line;
+                output_.flush();
+                if (!output_) {
+                    throw std::runtime_error(
+                        "Error escribiendo fichero JSONL"
+                    );
+                }
+            }
+        } catch (...) {
+            std::lock_guard lock{mutex_};
+            writer_error_ = std::current_exception();
+        }
+    }
+
+    std::ofstream output_;
+    bool closing_{false};
+    bool closed_{false};
+    std::mutex mutex_;
+    std::condition_variable condition_;
+    std::deque<std::string> pending_;
+    std::exception_ptr writer_error_;
+    std::thread writer_thread_;
+};
+
+std::unique_ptr<AsyncJsonlOutput> open_jsonl_output(
     const std::filesystem::path& path
 ) {
-    if (path.has_parent_path() && !path.parent_path().empty()) {
-        std::filesystem::create_directories(path.parent_path());
-    }
-    auto output = std::make_unique<std::ofstream>(
-        path,
-        std::ios::out | std::ios::trunc
-    );
-    if (!*output) {
-        throw std::runtime_error(
-            "No se pudo crear el fichero JSONL: " + path.string()
-        );
-    }
-    return output;
+    return std::make_unique<AsyncJsonlOutput>(path);
 }
 
 void write_jsonl(
-    std::ofstream& output,
+    AsyncJsonlOutput& output,
     const nlohmann::json& row,
-    const std::string& description
+    const std::string&
 ) {
-    output << row.dump() << '\n';
-    output.flush();
-    if (!output) {
-        throw std::runtime_error("Error escribiendo " + description);
-    }
+    output.write(row);
 }
 
 std::uint64_t samples_to_ns(
@@ -435,7 +534,8 @@ int main(int argc, char** argv) {
                 std::make_unique<
                     sensing::io::CsiRawWriter
                 >(
-                    csi_raw_path
+                    csi_raw_path,
+                    true
                 );
         }
 
@@ -445,8 +545,8 @@ int main(int argc, char** argv) {
         );
         std::filesystem::path frame_timing_path;
         std::filesystem::path block_timing_path;
-        std::unique_ptr<std::ofstream> frame_timing_output;
-        std::unique_ptr<std::ofstream> block_timing_output;
+        std::unique_ptr<AsyncJsonlOutput> frame_timing_output;
+        std::unique_ptr<AsyncJsonlOutput> block_timing_output;
 
         if (write_timings) {
             frame_timing_path = output_config.value(
@@ -1291,6 +1391,15 @@ int main(int argc, char** argv) {
 
         if (feature_writer) {
             feature_writer->close();
+        }
+        if (csi_raw_writer) {
+            csi_raw_writer->close();
+        }
+        if (frame_timing_output) {
+            frame_timing_output->close();
+        }
+        if (block_timing_output) {
+            block_timing_output->close();
         }
 
         std::cout
