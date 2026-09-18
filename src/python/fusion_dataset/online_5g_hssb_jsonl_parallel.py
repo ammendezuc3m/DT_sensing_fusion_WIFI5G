@@ -10,7 +10,6 @@ timestamps, quality metadata, shapes and byte offsets.
 from __future__ import annotations
 
 import argparse
-import json
 import signal
 import sys
 import time
@@ -27,6 +26,7 @@ if str(SSB_DIR) not in sys.path:
     sys.path.insert(0, str(SSB_DIR))
 
 from cfo_utils import apply_frequency_correction  # noqa: E402
+from async_dataset_writer import AsyncDatasetWriter  # noqa: E402
 from profile_online_datassb_pipeline import (  # noqa: E402
     capture_one_block_with_metadata,
     configure_usrp,
@@ -203,14 +203,16 @@ def main() -> int:
     invalid_rows = 0
     capture_errors = 0
     captured = 0
-    mode = "wb" if args.truncate_output else "ab"
-    text_mode = "w" if args.truncate_output else "a"
-
     with (
         ThreadPoolExecutor(max_workers=processing_workers) as pool,
-        args.output_jsonl.open(text_mode, encoding="utf-8", buffering=1) as jsonl,
-        args.output_rxgrid_cf32.open(mode) as rxgrid_binary,
-        args.output_hssb_cf32.open(mode) as hssb_binary,
+        AsyncDatasetWriter(
+            args.output_jsonl,
+            truncate=args.truncate_output,
+            binary_paths={
+                "raw_rxgrid": args.output_rxgrid_cf32,
+                "hssb_binary": args.output_hssb_cf32,
+            },
+        ) as output_writer,
     ):
         def consume_one() -> None:
             nonlocal valid_rows, invalid_rows
@@ -232,10 +234,6 @@ def main() -> int:
                     + int(round(timing_offset / actual_rate * 1e9))
                 )
                 event_unix_ns = event_monotonic_ns + clock_offset
-                rxgrid_offset = rxgrid_binary.tell()
-                hssb_offset = hssb_binary.tell()
-                grid.reshape(-1, order="C").tofile(rxgrid_binary)
-                estimate.channel.reshape(-1, order="C").tofile(hssb_binary)
                 row = {
                     "schema": "joint_5g_hssb_jsonl_v1",
                     "protocol_version": 1,
@@ -295,7 +293,7 @@ def main() -> int:
                     "raw_rxgrid": {
                         "path": args.output_rxgrid_cf32.name,
                         "path_semantics": "relative_to_jsonl_directory",
-                        "byte_offset": rxgrid_offset,
+                        "byte_offset": 0,
                         "dtype": "complex64",
                         "shape": [240, 4],
                         "flatten_order": "C",
@@ -303,7 +301,7 @@ def main() -> int:
                     "hssb_binary": {
                         "path": args.output_hssb_cf32.name,
                         "path_semantics": "relative_to_jsonl_directory",
-                        "byte_offset": hssb_offset,
+                        "byte_offset": 0,
                         "dtype": "complex64",
                         "shape": [240, 4],
                         "flatten_order": "C",
@@ -339,9 +337,12 @@ def main() -> int:
                         "analysis_time_ms": result["analysis_time_ms"],
                     },
                 }
-                jsonl.write(
-                    json.dumps(row, separators=(",", ":"), allow_nan=False)
-                    + "\n"
+                output_writer.submit(
+                    row,
+                    {
+                        "raw_rxgrid": grid,
+                        "hssb_binary": estimate.channel,
+                    },
                 )
                 valid_rows += 1
             except Exception as error:
@@ -357,11 +358,6 @@ def main() -> int:
                     f"| invalid={invalid_rows} | queued={len(pending)}",
                     flush=True,
                 )
-            if (valid_rows + invalid_rows) % 25 == 0:
-                jsonl.flush()
-                rxgrid_binary.flush()
-                hssb_binary.flush()
-
         while not stop_requested and time.monotonic() < deadline:
             capture_started = time.monotonic_ns()
             try:

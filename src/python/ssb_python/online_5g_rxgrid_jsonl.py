@@ -17,8 +17,6 @@ No inference, SCP or Digital Twin export is performed.
 from __future__ import annotations
 
 import argparse
-import json
-import os
 import signal
 import sys
 import time
@@ -33,6 +31,7 @@ if str(THIS_DIR) not in sys.path:
     sys.path.insert(0, str(THIS_DIR))
 
 from cfo_utils import apply_frequency_correction
+from async_dataset_writer import AsyncDatasetWriter
 from capture_online_rxgridssb_dataset_cfo import estimate_cfo_warmup
 from profile_online_datassb_pipeline import (
     capture_one_block,
@@ -72,6 +71,11 @@ def parse_args() -> argparse.Namespace:
 
     # USRP.
     parser.add_argument("--serial", required=True)
+    parser.add_argument(
+        "--device-args",
+        default="num_recv_frames=256",
+        help="Extra UHD device arguments appended after the serial.",
+    )
     parser.add_argument("--freq", type=float, default=3541.44e6)
     parser.add_argument("--rate", type=float, default=15.36e6)
     parser.add_argument("--gain", type=float, default=60.0)
@@ -265,8 +269,6 @@ def main() -> None:
     output_path = Path(args.output_jsonl)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    output_mode = "w" if args.truncate_output else "a"
-
     print("=== Online 5G SSB rxGridSSB JSONL receiver ===")
     print(f"USRP serial:        {args.serial}")
     print(f"requested freq:     {args.freq / 1e6:.6f} MHz")
@@ -319,11 +321,10 @@ def main() -> None:
     valid_frames = 0
     invalid_frames = 0
 
-    with defer_sigint_to_iteration_boundary() as stop_request, output_path.open(
-        output_mode,
-        encoding="utf-8",
-        buffering=1,
-    ) as output_file:
+    with defer_sigint_to_iteration_boundary() as stop_request, AsyncDatasetWriter(
+        output_path,
+        truncate=args.truncate_output,
+    ) as output_writer:
         iteration = 0
 
         try:
@@ -431,16 +432,7 @@ def main() -> None:
                         error=error,
                     )
 
-                    output_file.write(
-                        json.dumps(
-                            payload,
-                            separators=(",", ":"),
-                            allow_nan=False,
-                        )
-                        + "\n"
-                    )
-                    output_file.flush()
-                    os.fsync(output_file.fileno())
+                    output_writer.submit(payload)
 
                     frames_written += 1
 

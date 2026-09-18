@@ -82,7 +82,11 @@ def parse_args() -> argparse.Namespace:
 def configure_usrp(args: argparse.Namespace) -> uhd.usrp.MultiUSRP:
     print("=== USRP setup ===")
 
-    usrp = uhd.usrp.MultiUSRP(f"serial={args.serial}")
+    device_args = f"serial={args.serial}"
+    extra_device_args = str(getattr(args, "device_args", "")).strip(",")
+    if extra_device_args:
+        device_args = f"{device_args},{extra_device_args}"
+    usrp = uhd.usrp.MultiUSRP(device_args)
     ch = args.channel
 
     usrp.set_rx_rate(args.rate, ch)

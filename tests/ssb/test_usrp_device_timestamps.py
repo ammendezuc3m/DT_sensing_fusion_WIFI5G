@@ -137,7 +137,8 @@ def test_configure_usrp_resets_only_its_local_epoch(monkeypatch) -> None:
     pipeline = load_pipeline(monkeypatch)
 
     class FakeUsrp:
-        def __init__(self, _device_args):
+        def __init__(self, device_args):
+            self.device_args = device_args
             self.time_spec = None
 
         def set_rx_rate(self, *_args):
@@ -178,6 +179,7 @@ def test_configure_usrp_resets_only_its_local_epoch(monkeypatch) -> None:
     monkeypatch.setattr(pipeline.time, "sleep", lambda _seconds: None)
     args = argparse.Namespace(
         serial="fake",
+        device_args="num_recv_frames=256",
         channel=0,
         rate=15.36e6,
         freq=3.5e9,
@@ -188,4 +190,5 @@ def test_configure_usrp_resets_only_its_local_epoch(monkeypatch) -> None:
 
     pipeline.configure_usrp(args)
 
+    assert created[0].device_args == "serial=fake,num_recv_frames=256"
     assert created[0].time_spec.get_real_secs() == 0.0
