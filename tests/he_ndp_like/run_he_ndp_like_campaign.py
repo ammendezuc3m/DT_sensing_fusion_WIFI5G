@@ -55,8 +55,8 @@ def arguments() -> argparse.Namespace:
 
     parser.add_argument("--detector-threshold", type=float, default=0.90)
     parser.add_argument("--rx-gain-db", type=float, default=60.0)
-    parser.add_argument("--tx-gain-db", type=float, default=65.0)
-    parser.add_argument("--amplitude", type=float, default=0.80)
+    parser.add_argument("--tx-gain-db", type=float, default=70.0)
+    parser.add_argument("--amplitude", type=float, default=1.0)
     parser.add_argument("--minimum-reception-percent", type=float, default=80.0)
     parser.add_argument("--rx-quiet-seconds", type=float, default=2.0)
     parser.add_argument("--rx-max-drain-seconds", type=float, default=10.0)
