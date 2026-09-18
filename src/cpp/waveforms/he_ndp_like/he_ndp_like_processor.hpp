@@ -44,6 +44,8 @@ private:
     wifi_nonht::PacketDetector detector_;
     bool has_last_detection_{false};
     std::uint64_t last_global_detection_{0U};
+    bool has_last_packet_counter_{false};
+    std::uint32_t last_packet_counter_{0U};
 };
 
 class HeNdpLike20Processor final : public IWaveformProcessor {
@@ -59,6 +61,8 @@ private:
     wifi_nonht::PacketDetector detector_;
     bool has_last_detection_{false};
     std::uint64_t last_global_detection_{0U};
+    bool has_last_packet_counter_{false};
+    std::uint32_t last_packet_counter_{0U};
 };
 
 }  // namespace sensing::he_ndp_like

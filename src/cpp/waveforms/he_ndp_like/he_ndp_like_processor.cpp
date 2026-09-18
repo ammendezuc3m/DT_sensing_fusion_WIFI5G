@@ -527,6 +527,15 @@ std::vector<FeatureFrame> HeNdpLikeProcessor::process(
             ++stats.rejected;
             continue;
         }
+        if (
+            has_last_packet_counter_
+            && parsed.packet_counter == last_packet_counter_
+        ) {
+            ++stats.rejected;
+            continue;
+        }
+        has_last_packet_counter_ = true;
+        last_packet_counter_ = parsed.packet_counter;
         ++stats.decoded;
 
         FeatureFrame frame;
@@ -588,6 +597,8 @@ std::vector<FeatureFrame> HeNdpLikeProcessor::process(
 void HeNdpLikeProcessor::reset() {
     has_last_detection_ = false;
     last_global_detection_ = 0U;
+    has_last_packet_counter_ = false;
+    last_packet_counter_ = 0U;
 }
 
 }  // namespace sensing::he_ndp_like

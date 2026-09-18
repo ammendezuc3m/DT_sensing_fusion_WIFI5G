@@ -842,6 +842,23 @@ def resample_for_hardware(
     return np.asarray(resampled[:target_samples], dtype=np.complex64)
 
 
+def repeat_hardware_waveform(
+    waveform: np.ndarray,
+    repetitions: int,
+    gap_samples: int,
+) -> np.ndarray:
+    """Repeat one logical packet on air while preserving its counter."""
+    if repetitions == 1:
+        return waveform
+    gap = np.zeros(gap_samples, dtype=np.complex64)
+    parts: list[np.ndarray] = []
+    for repetition in range(repetitions):
+        if repetition > 0 and gap_samples > 0:
+            parts.append(gap)
+        parts.append(waveform)
+    return np.concatenate(parts).astype(np.complex64, copy=False)
+
+
 def poll_async_tx_events(tx_streamer: Any, timeout_s: float = 0.0) -> list[str]:
     """
     Drain UHD asynchronous TX metadata when supported by the installed UHD binding.
@@ -985,6 +1002,8 @@ def make_parser() -> argparse.ArgumentParser:
     p.add_argument("--guard-samples", type=int, default=160)
 
     p.add_argument("--num-packets", "--num-beacons", dest="num_packets", type=int, default=5000)
+    p.add_argument("--packet-repetitions", type=int, default=1)
+    p.add_argument("--packet-repeat-gap-ms", type=float, default=0.5)
     p.add_argument("--start-delay-sec", type=float, default=2.0)
     p.add_argument("--tx-lead-sec", type=float, default=0.020)
     p.add_argument(
@@ -1075,6 +1094,10 @@ def main() -> None:
         raise SystemExit("--start-delay-sec should exceed --tx-lead-sec.")
     if args.num_packets <= 0:
         raise SystemExit("--num-packets must be > 0.")
+    if args.packet_repetitions <= 0:
+        raise SystemExit("--packet-repetitions must be > 0.")
+    if args.packet_repeat_gap_ms < 0:
+        raise SystemExit("--packet-repeat-gap-ms cannot be negative.")
     if args.stream_batch_packets <= 0:
         raise SystemExit("--stream-batch-packets must be > 0.")
     if args.stream_prefetch_batches <= 0:
@@ -1089,6 +1112,21 @@ def main() -> None:
 
     builder = build_packet_builder(args)
     first = builder.build(0)
+
+    repeat_gap_samples = int(
+        round(args.packet_repeat_gap_ms * 1e-3 * hardware_rate)
+    )
+
+    def hardware_waveform_for(built: Any) -> np.ndarray:
+        return repeat_hardware_waveform(
+            resample_for_hardware(
+                built.waveform,
+                args.rate,
+                hardware_rate,
+            ),
+            args.packet_repetitions,
+            repeat_gap_samples,
+        )
 
     period_s = builder.nominal_period_s
     configured_period_s = (
@@ -1240,11 +1278,7 @@ def main() -> None:
     try:
         if tx_strategy == "continuous":
             period_samples = int(round(period_s * hardware_rate))
-            first_hardware_waveform = resample_for_hardware(
-                first.waveform,
-                args.rate,
-                hardware_rate,
-            )
+            first_hardware_waveform = hardware_waveform_for(first)
             if first_hardware_waveform.size > period_samples:
                 raise RuntimeError(
                     f"Packet has {first_hardware_waveform.size} samples but the period "
@@ -1262,11 +1296,7 @@ def main() -> None:
                 hardware_waveform = (
                     first_hardware_waveform
                     if packet_index == 0
-                    else resample_for_hardware(
-                        built.waveform,
-                        args.rate,
-                        hardware_rate,
-                    )
+                    else hardware_waveform_for(built)
                 )
                 start = packet_index * period_samples
                 tx_buffer[start : start + hardware_waveform.size] = (
@@ -1363,11 +1393,7 @@ def main() -> None:
                                 if packet_index == 0
                                 else builder.build(packet_index)
                             )
-                            hardware_waveform = resample_for_hardware(
-                                built.waveform,
-                                args.rate,
-                                hardware_rate,
-                            )
+                            hardware_waveform = hardware_waveform_for(built)
                             if (
                                 leading_guard_samples + hardware_waveform.size
                                 > period_samples
@@ -1491,11 +1517,12 @@ def main() -> None:
             for packet_index in range(args.num_packets):
                 tx_time = start_time + packet_index * period_s
                 built = builder.build(packet_index)
-                hardware_waveform = resample_for_hardware(
-                    built.waveform,
-                    args.rate,
-                    hardware_rate,
-                )
+                hardware_waveform = hardware_waveform_for(built)
+
+                if hardware_waveform.size > round(period_s * hardware_rate):
+                    raise RuntimeError(
+                        "Repeated packet waveform exceeds one period."
+                    )
 
                 before_send = wait_until_usrp_time(usrp, tx_time, args.tx_lead_sec)
                 late_by_s = before_send - tx_time
