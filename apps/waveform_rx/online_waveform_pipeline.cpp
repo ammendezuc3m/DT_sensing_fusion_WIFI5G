@@ -685,20 +685,50 @@ int main(int argc, char** argv) {
         source.start();
         processor->reset();
 
+        std::mutex sample_pool_mutex;
+        std::vector<std::vector<std::complex<float>>>
+            sample_pool;
+
         std::jthread rx_thread{
             [&] {
                 try {
-                    std::vector<std::complex<float>>
-                        receive_buffer(block_samples);
-
                     std::vector<std::complex<float>> tail;
                     tail.reserve(overlap_samples);
 
                     std::uint64_t global_new_samples = 0U;
 
                     while (running.load()) {
+                        OnlineIqBlock online_block;
+                        {
+                            std::lock_guard lock{
+                                sample_pool_mutex
+                            };
+                            if (!sample_pool.empty()) {
+                                online_block.block.samples =
+                                    std::move(sample_pool.back());
+                                sample_pool.pop_back();
+                            }
+                        }
+
+                        const std::size_t prefix_samples =
+                            tail.size();
+                        online_block.block.samples.resize(
+                            prefix_samples + block_samples
+                        );
+                        std::copy(
+                            tail.begin(),
+                            tail.end(),
+                            online_block.block.samples.begin()
+                        );
+
                         const auto read_result =
-                            source.read(receive_buffer);
+                            source.read(
+                                std::span<std::complex<float>>{
+                                    online_block.block.samples.data()
+                                        + prefix_samples,
+                                    block_samples
+                                }
+                            );
 
                         if (read_result.timeout) {
                             ++online_stats.timeouts;
@@ -722,10 +752,42 @@ int main(int argc, char** argv) {
                             read_result.samples_received
                             == 0U
                         ) {
+                            std::lock_guard lock{
+                                sample_pool_mutex
+                            };
+                            online_block.block.samples.clear();
+                            sample_pool.push_back(
+                                std::move(
+                                    online_block.block.samples
+                                )
+                            );
                             continue;
                         }
 
-                        OnlineIqBlock online_block;
+                        online_block.block.samples.resize(
+                            prefix_samples
+                            + read_result.samples_received
+                        );
+
+                        std::size_t effective_prefix =
+                            prefix_samples;
+                        if (
+                            read_result.discontinuity
+                            && prefix_samples > 0U
+                        ) {
+                            std::move(
+                                online_block.block.samples.begin()
+                                    + static_cast<std::ptrdiff_t>(
+                                        prefix_samples
+                                    ),
+                                online_block.block.samples.end(),
+                                online_block.block.samples.begin()
+                            );
+                            online_block.block.samples.resize(
+                                read_result.samples_received
+                            );
+                            effective_prefix = 0U;
+                        }
 
                         online_block.overflow =
                             read_result.overflow;
@@ -739,7 +801,7 @@ int main(int argc, char** argv) {
                         online_block.block.first_sample_index =
                             global_new_samples
                             - static_cast<std::uint64_t>(
-                                tail.size()
+                                effective_prefix
                             );
 
                         online_block.block.sample_rate_hz =
@@ -750,13 +812,13 @@ int main(int argc, char** argv) {
                             source.center_frequency_hz();
 
                         if (read_result.has_timestamp) {
-                            const auto overlap_samples =
+                            const auto timestamp_overlap_samples =
                                 static_cast<std::uint64_t>(
-                                    tail.size()
+                                    effective_prefix
                                 );
                             if (
                                 read_result.timestamp_ticks
-                                < overlap_samples
+                                < timestamp_overlap_samples
                             ) {
                                 throw std::runtime_error(
                                     "Timestamp UHD menor que el "
@@ -767,7 +829,7 @@ int main(int argc, char** argv) {
                                 true;
                             online_block.block.timestamp_ticks =
                                 read_result.timestamp_ticks
-                                - overlap_samples;
+                                - timestamp_overlap_samples;
                             online_block.block.timestamp_ns =
                                 samples_to_ns(
                                     online_block.block
@@ -776,29 +838,6 @@ int main(int argc, char** argv) {
                                         .sample_rate_hz
                                 );
                         }
-
-                        online_block.block.samples.reserve(
-                            tail.size()
-                            + read_result.samples_received
-                        );
-
-                        online_block.block.samples.insert(
-                            online_block.block.samples.end(),
-                            tail.begin(),
-                            tail.end()
-                        );
-
-                        online_block.block.samples.insert(
-                            online_block.block.samples.end(),
-                            receive_buffer.begin(),
-                            receive_buffer.begin()
-                                + static_cast<
-                                    std::ptrdiff_t
-                                >(
-                                    read_result
-                                        .samples_received
-                                )
-                        );
 
                         global_new_samples +=
                             static_cast<std::uint64_t>(
@@ -1270,6 +1309,18 @@ int main(int argc, char** argv) {
                                 *block_timing_output,
                                 timing,
                                 "timing por bloque"
+                            );
+                        }
+
+                        {
+                            std::lock_guard lock{
+                                sample_pool_mutex
+                            };
+                            item->block.samples.clear();
+                            sample_pool.push_back(
+                                std::move(
+                                    item->block.samples
+                                )
                             );
                         }
                     }
