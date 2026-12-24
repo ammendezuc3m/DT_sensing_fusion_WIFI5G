@@ -326,6 +326,8 @@ results/online/live_inference_state_5G.json
 results/online/live_person_sionna_scene.xml
 ```
 
+Synthetic examples of the current XML export and compatibility notes: [Mitsuba XML examples](examples/mitsuba/README.md).
+
 ---
 
 ## 6. Main scripts overview

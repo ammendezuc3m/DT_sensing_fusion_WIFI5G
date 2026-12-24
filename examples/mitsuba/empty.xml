@@ -1,0 +1,14 @@
+<?xml version="1.0" ?>
+<scene version="3.0.0">
+    <!--Generated from online_5g_python_cfo_json_scp.py-->
+    <!--timestamp_utc=2026-01-01T00:00:00+00:00-->
+    <!--label=none-->
+    <!--valid=True-->
+    <!--person_detected=False-->
+    <!--confidence=0.98-->
+    <!--SIONNA_RADIO_MATERIAL name=human_body_standard relative_permittivity=38 relative_permeability=1 conductivity_s_per_m=1.46 frequency_hz=3.54144e+09-->
+    <bsdf type="diffuse" id="human_body_standard">
+        <rgb name="reflectance" value="0.65,0.44,0.36"/>
+    </bsdf>
+    <!--No human shape exported because the current state is empty/invalid.-->
+</scene>
